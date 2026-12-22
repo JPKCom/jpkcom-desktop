@@ -43,18 +43,20 @@ class FakeCaches {
 }
 
 /** A Response that claims to be a same-origin network answer */
-function basic(body, { status = 200, type = 'text/plain', headers = {} } = {}) {
+function basic(body, { status = 200, type = 'text/plain', headers = {}, redirected = false } = {}) {
 	const res = new Response(body, { status, headers: { 'Content-Type': type, ...headers } });
 	Object.defineProperty(res, 'type', { value: 'basic' });
+	if (redirected) Object.defineProperty(res, 'redirected', { value: true });
 	return res;
 }
 
 /**
  * Loads sw.js. files: { '/desk/path': string } served by fetch (or serveDisk: true for the project);
- * base: the installation folder; config: source of site/config.js (null = none);
+ * base: the installation folder; config: source of site/config.js (null = what files has, else none);
+ * importFails: the worker's own request for site/config.js fails whatever the server has (one lost request);
  * timer, clear: the worker's setTimeout and clearTimeout (default: the real ones).
  */
-function loadSW({ base = '/desk/', files = {}, config = null, serveDisk = false, delay = 0, online = true, origin = ORIGIN, timer = setTimeout, clear = clearTimeout } = {}) {
+function loadSW({ base = '/desk/', files = {}, config = null, importFails = false, serveDisk = false, delay = 0, online = true, origin = ORIGIN, timer = setTimeout, clear = clearTimeout } = {}) {
 	const handlers = {};
 	const state = { online, delay, fetched: [], unregistered: false, claimed: false, skipped: false, preload: false, messages: [], regListeners: {} };
 	const serve = async url => {
@@ -63,9 +65,9 @@ function loadSW({ base = '/desk/', files = {}, config = null, serveDisk = false,
 		if (Object.hasOwn(files, u.pathname)) {
 			const ext = extname(u.pathname) || '.html';
 			const entry = files[u.pathname];
-			/* an entry is the body, or { body, headers, status } for extra response headers or another status */
-			const [body, headers, status] = typeof entry === 'object' && entry !== null ? [entry.body, entry.headers ?? {}, entry.status ?? 200] : [entry, {}, 200];
-			return basic(body, { status, type: TYPES[ext] ?? 'application/octet-stream', headers });
+			/* an entry is the body, or { body, headers, status, type, redirected } for another answer */
+			const { body, headers = {}, status = 200, type, redirected } = typeof entry === 'object' && entry !== null ? entry : { body: entry };
+			return basic(body, { status, type: type ?? TYPES[ext] ?? 'application/octet-stream', headers, redirected });
 		}
 		if (serveDisk && u.pathname.startsWith(base)) {
 			let rel = decodeURIComponent(u.pathname.slice(base.length));
@@ -79,7 +81,7 @@ function loadSW({ base = '/desk/', files = {}, config = null, serveDisk = false,
 	};
 	const sandbox = {
 		console: { info() {}, warn() {}, log() {}, error: console.error },
-		URL, Request, Response, Headers, AbortController, setTimeout: timer, clearTimeout: clear,
+		URL, Request, Response, Headers, AbortController, TextDecoder, setTimeout: timer, clearTimeout: clear,
 		location: { href: `${origin}${base}sw.js` },
 		caches: new FakeCaches(),
 		registration: {
@@ -97,8 +99,11 @@ function loadSW({ base = '/desk/', files = {}, config = null, serveDisk = false,
 		addEventListener: (type, fn) => { handlers[type] = fn; },
 		importScripts: path => {
 			const url = new URL(path, `${origin}${base}sw.js`);
-			if (url.pathname !== `${base}site/config.js` || config === null) throw new Error(`NetworkError: ${url}`);
-			vm.runInContext(config, sandbox);
+			const source = config ?? files[url.pathname];
+			if (url.pathname !== `${base}site/config.js` || importFails || typeof source !== 'string') {
+				throw Object.assign(new Error(`The script at '${url}' failed to load.`), { name: 'NetworkError' });
+			}
+			vm.runInContext(source, sandbox);
 		},
 		fetch: async (input, init) => {
 			const req = input instanceof Request ? input : new Request(input, init);
@@ -2184,4 +2189,382 @@ test('stripComments: a regex after \'}\' starts a statement; one after \')\' (a 
 	assert.equal(strip('x = a / b; /* one */ y'), 'x = a / b;   y');
 	assert.equal(strip('x = a / b /* two\nlines */ + c'), 'x = a / b \n + c');
 	assert.equal(strip('x = a / b;/* two\nlines */ + c'), 'x = a / b;\n + c');
+});
+
+/* ---------- site/config.js that did not reach the worker ---------- */
+
+test('install: site/config.js failed to load although the server has it — the install fails, the browser tries again', async () => {
+	const config = CONFIG({ namespace: 'acme', vault: { dir: 'site/private/' } });
+	/* one lost request: the server has the file, or answers "not now", or not at all */
+	for (const [what, entry, online] of [['200', config, true], ['503', { body: 'busy', status: 503 }, true], ['429', { body: '', status: 429 }, true], ['no network', config, false]]) {
+		const sw = loadSW({ files: { ...MINI, '/desk/site/config.js': entry }, importFails: true, online });
+		await assert.rejects(sw.install(), /site\/config\.js/, what);
+		assert.equal(sw.state.skipped, false, `${what}: never takes over`);
+		assert.deepEqual(await sw.caches.keys(), [], `${what}: no copy under the defaults`);
+	}
+	/* the next try reads it */
+	const sw = loadSW({ files: { ...MINI, '/desk/site/config.js': config } });
+	await sw.install();
+	assert.equal(sw.run('CONFIG.namespace'), 'acme');
+	assert.ok(sw.state.skipped);
+});
+
+test('install: no site/config.js on the server (404, or its page for missing files), or a broken one — the defaults', async () => {
+	const { '/desk/site/config.js': _, ...none } = MINI;
+	const cases = [none, { ...MINI, '/desk/site/config.js': { body: '<!doctype html>not found', type: 'text/html' } }];
+	for (const files of cases) {
+		const sw = loadSW({ files });
+		await sw.install();
+		assert.ok(sw.state.skipped);
+		assert.equal(sw.run('CONFIG.namespace'), 'jpkdesk');
+	}
+	/* a script error of the config itself: the page runs on the defaults as well */
+	const sw = loadSW({ files: MINI, config: 'window.DESKTOP_CONFIG = { namespace: "acme" }; throw new Error("x")' });
+	const asked = sw.state.fetched.length;
+	await sw.install();
+	assert.ok(sw.state.skipped);
+	assert.ok(asked === 0);
+});
+
+/* ---------- Another page instead of the file (login, maintenance, "not found" pages) ---------- */
+
+const LOGIN = { body: '<!doctype html><title>Login</title>', type: 'text/html; charset=utf-8', redirected: true };
+const allLogin = files => { for (const f of Object.keys(files)) files[f] = LOGIN; };
+
+test('update check: every file redirected to a login page is no new version', async () => {
+	const files = { ...MINI };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	const check = () => sw.run('checkForUpdate')(sw.run('CONFIG'), names);
+	allLogin(files);
+	assert.equal(await check(), false);
+	assert.equal(await sw.caches.has(names.next), false);
+	assert.deepEqual(sw.state.messages, []);
+	/* a copy that lost files is not "repaired" with login pages either */
+	const shell = await sw.caches.open(names.shell);
+	await shell.delete(`${ORIGIN}/desk/src/core/lazy.js`);
+	assert.equal(await check(), false);
+	assert.equal(await shell.match(`${ORIGIN}/desk/src/core/lazy.js`), undefined);
+	assert.equal(await sw.caches.has(names.next), false);
+	sw.run('lastCheck = Date.now()');
+	assert.equal(await (await sw.fetchEvent(nav('/desk/'))).response.text(), MINI['/desk/'], 'the next start is the desktop');
+	assert.equal(await (await shell.match(`${ORIGIN}/desk/src/boot/main.js`)).text(), MINI['/desk/src/boot/main.js']);
+	/* the same page without a redirect: the type of the scripts and styles tells */
+	for (const f of Object.keys(files)) files[f] = { ...LOGIN, redirected: false };
+	assert.equal(await check(), false);
+	assert.equal(await sw.caches.has(names.next), false);
+	assert.deepEqual(sw.state.messages, []);
+});
+
+test('update check: a session that ends in the middle of the crawl keeps no half update', async () => {
+	const files = { ...MINI };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	files['/desk/src/boot/main.js'] = "import { x } from '../core/api.js'; // v2";
+	let crawling = false;
+	const open = sw.caches.open.bind(sw.caches);
+	sw.caches.open = async name => {
+		if (name === names.next) crawling = true;
+		return open(name);
+	};
+	/* the first level (index.html, main.js …) still answers, the imports of main.js do not */
+	beforeFetch(sw, url => { if (crawling && url.endsWith('/src/core/api.js')) allLogin(files); });
+	assert.equal(await sw.run('checkForUpdate')(sw.run('CONFIG'), names), false);
+	assert.equal(await sw.caches.has(names.next), false);
+	assert.deepEqual(sw.state.messages, []);
+});
+
+test('update check: only index.html behind a login — its redirect is no desktop; a redirect to the desktop itself is', async () => {
+	const files = { ...MINI };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	const check = () => sw.run('checkForUpdate')(sw.run('CONFIG'), names);
+	files['/desk/'] = LOGIN;
+	assert.equal(await check(), false, 'alone it changes nothing');
+	files['/desk/src/core/api.js'] = 'export const x = 2;';
+	assert.equal(await check(), false, 'and an update with it is not kept');
+	assert.equal(await sw.caches.has(names.next), false);
+	assert.deepEqual(sw.state.messages, []);
+	/* a server that sends the folder address on to index.html (or another address of the same page) */
+	files['/desk/'] = { body: `${MINI['/desk/']}<!-- 2 -->`, type: 'text/html', redirected: true };
+	assert.equal(await check(), true);
+	sw.run('lastCheck = Date.now()');
+	const start = await sw.fetchEvent(nav('/desk/'));
+	assert.match(await start.response.text(), /<!-- 2 -->/);
+	assert.equal(start.response.redirected, false, 'a clean copy: a redirected one must not answer a navigation');
+	/* … also on the first installation */
+	const first = loadSW({ files });
+	await first.install();
+	assert.ok(await (await first.caches.open(names.shell)).match(first.run('FILES()')), 'complete');
+});
+
+test('install and update crawl: a server that answers its own page for missing files — the copy is complete without them', async () => {
+	/* '/desk/' config names a module the server does not have; locales the chain only might have */
+	const page = { body: '<!doctype html>the site', type: 'text/html' };
+	const files = { ...MINI };
+	const config = CONFIG({ modules: ['missing'], apps: ['notes'], languages: ['fr', 'en'] });
+	const sw = loadSW({ files, config });
+	const fetch = sw.sandbox.fetch;
+	sw.sandbox.fetch = async (input, init) => {
+		const res = await fetch(input, init);
+		return res.status === 404 ? basic(page.body, { type: page.type }) : res;
+	};
+	await sw.install();
+	const names = sw.run('NAMES');
+	const shell = await sw.caches.open(names.shell);
+	assert.ok(await shell.match(sw.run('FILES()')), 'the list is written');
+	assert.equal(await sw.run('incomplete')(shell), false);
+	assert.equal(await shell.match(`${ORIGIN}/desk/src/modules/missing/index.js`), undefined, 'no page under the name of a script');
+	assert.equal(await shell.match(`${ORIGIN}/desk/locales/fr/wm.js`), undefined);
+	/* updates still arrive */
+	files['/desk/src/core/api.js'] = 'export const x = 2;';
+	assert.equal(await sw.run('checkForUpdate')(sw.run('CONFIG'), names), true);
+});
+
+test('a login page never replaces a copy of the shell while the page loads its files', async () => {
+	const KEY = `${ORIGIN}/desk/src/core/api.js`;
+	/* network first: the copy for offline use stays */
+	let files = { ...MINI, [FEED]: '[]' };
+	let sw = loadSW({ files, config: CONFIG({ offline: { fastStart: false } }) });
+	await sw.install();
+	allLogin(files);
+	for (const f of ['/desk/src/core/api.js', FEED]) {
+		const r = await sw.fetchEvent(req(f, { destination: f === FEED ? '' : 'script' }));
+		assert.equal(await r.response.text(), LOGIN.body, 'the page gets what the server says');
+	}
+	const shell = await sw.caches.open(sw.run('NAMES.shell'));
+	assert.equal(await (await shell.match(KEY)).text(), MINI['/desk/src/core/api.js']);
+	assert.equal(await (await shell.match(FEED_URL)).text(), '[]');
+	/* fast start, no copy yet: it would answer every later start */
+	files = { ...MINI, '/desk/src/core/api.js': LOGIN };
+	sw = loadSW({ files });
+	await sw.fetchEvent(req('/desk/src/core/api.js', { destination: 'script' }));
+	assert.equal(await (await sw.caches.open(sw.run('NAMES.shell'))).match(KEY), undefined);
+	/* a runtime copy keeps its bytes as well */
+	const w = await withRuntimeCopy();
+	w.files[MAN] = LOGIN;
+	const before = await (await w.shell.match(MAN_KEY)).text();
+	await w.check();
+	assert.equal(await (await w.shell.match(MAN_KEY))?.text(), before);
+});
+
+/* ---------- Policy headers of index.html ---------- */
+
+const withPolicy = (csp, extra = {}, body = MINI['/desk/']) => ({ body, type: 'text/html; charset=utf-8', headers: { 'Content-Security-Policy': csp, ...extra } });
+
+test('update check: another policy with the same index.html joins the copy in place — no new version', async () => {
+	const files = { ...MINI, '/desk/': withPolicy("default-src 'self'", { 'Permissions-Policy': 'geolocation=()', Date: 'one', ETag: '"1"' }) };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	const shell = await sw.caches.open(names.shell);
+	const check = fresh => sw.run('checkForUpdate')(sw.run('CONFIG'), names, fresh);
+	const policy = async (name = 'Content-Security-Policy') => (await shell.match(`${ORIGIN}/desk/`)).headers.get(name);
+	const puts = [];
+	const put = shell.put;
+	shell.put = function (k, res) { puts.push(FakeCache.key(k)); return put.call(this, k, res); };
+
+	/* other headers never count */
+	files['/desk/'] = withPolicy("default-src 'self'", { 'Permissions-Policy': 'geolocation=()', Date: 'two', ETag: '"2"' });
+	assert.equal(await check(), false);
+	assert.deepEqual(puts, []);
+
+	files['/desk/'] = withPolicy("default-src 'self'; connect-src 'self' https://api.example", { 'Permissions-Policy': 'geolocation=(self)' });
+	assert.equal(await check(), false, 'no update to announce');
+	assert.deepEqual(puts, [`${ORIGIN}/desk/`]);
+	assert.match(await policy(), /api\.example/);
+	assert.equal(await policy('Permissions-Policy'), 'geolocation=(self)');
+	assert.deepEqual(sw.state.messages, []);
+	assert.equal(await sw.caches.has(names.next), false);
+	sw.run('lastCheck = Date.now()');
+	const start = await sw.fetchEvent(nav('/desk/'));
+	assert.equal(await start.response.text(), MINI['/desk/']);
+	assert.match(start.response.headers.get('Content-Security-Policy'), /api\.example/, 'the next start runs under it');
+
+	/* a policy the server no longer sends goes as well */
+	files['/desk/'] = MINI['/desk/'];
+	assert.equal(await check(), false);
+	assert.equal(await policy(), null);
+
+	/* the bytes come from the navigation preload answer: the headers from a request past the HTTP cache (a
+	   304 may leave the old ones on it) */
+	files['/desk/'] = withPolicy("default-src 'none'");
+	const modes = [];
+	const fetch = sw.sandbox.fetch;
+	sw.sandbox.fetch = async (input, init) => {
+		if (input.url === `${ORIGIN}/desk/`) modes.push(input.cache);
+		return fetch(input, init);
+	};
+	assert.equal(await check(Promise.resolve(basic(MINI['/desk/'], { type: 'text/html' }))), false);
+	assert.equal(await policy(), "default-src 'none'");
+	assert.deepEqual(modes, ['reload']);
+});
+
+test('update check: a policy with a new value in every answer (a nonce) never announces an update', async () => {
+	const files = { ...MINI };
+	let n = 0;
+	const sw = loadSW({ files });
+	beforeFetch(sw, url => { if (url === `${ORIGIN}/desk/`) files['/desk/'] = withPolicy(`script-src 'self' 'nonce-${++n}'`); });
+	await sw.install();
+	const names = sw.run('NAMES');
+	for (let i = 0; i < 3; i++) {
+		const before = sw.state.fetched.length;
+		assert.equal(await sw.run('checkForUpdate')(sw.run('CONFIG'), names), false);
+		const shell = await sw.caches.open(names.shell);
+		assert.equal(sw.state.fetched.length - before, [...shell.map.keys()].filter(k => !k.includes('sw.js?')).length, 'one request per file: no crawl');
+	}
+	assert.deepEqual(sw.state.messages, []);
+	assert.equal(await sw.caches.has(names.next), false);
+});
+
+test('update check: a new policy joins an update that is already prepared', async () => {
+	const files = { ...MINI, '/desk/': withPolicy('old') };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	const check = () => sw.run('checkForUpdate')(sw.run('CONFIG'), names);
+	files['/desk/src/core/api.js'] = 'export const x = 2;';
+	assert.equal(await check(), true);
+	files['/desk/'] = withPolicy('new');
+	assert.equal(await check(), false, 'the update is known, nothing to announce again');
+	assert.equal(sw.state.messages.length, 1);
+	sw.run('lastCheck = Date.now()');
+	const start = await sw.fetchEvent(nav('/desk/'));
+	assert.equal(start.response.headers.get('Content-Security-Policy'), 'new');
+	const shell = await sw.caches.open(names.shell);
+	assert.match(await (await shell.match(`${ORIGIN}/desk/src/core/api.js`)).text(), /x = 2/, 'the whole update moved in place');
+});
+
+/* ---------- An update whose crawl fails ---------- */
+
+/** Worker A active with its complete copy, then B under another cache name (a new version or module list)
+    installs into the same Cache Storage */
+async function newNameSuccessor() {
+	const files = { ...MINI, '/desk/site/config.js': CONFIG({ apps: ['notes'] }), [FEED]: '[]' };
+	const a = loadSW({ files });
+	await a.install();
+	await a.activate();
+	files['/desk/site/config.js'] = CONFIG({ apps: ['notes'], languages: ['en'] });
+	const successor = () => {
+		const w = loadSW({ files });
+		w.sandbox.caches = a.caches;
+		w.sandbox.registration.active = { state: 'activated' };
+		return w;
+	};
+	const shell = a.run('NAMES.shell');
+	const size = (await a.caches.open(shell)).map.size;
+	return { a, files, successor, shell, size };
+}
+
+test('install: the crawl asks for at most CRAWL_BATCH files at a time — the time a file may take is not spent waiting for a connection', async () => {
+	const sw = loadSW({ base: '/desk/', serveDisk: true, config: CONFIG({}) });
+	const most = sw.run('CRAWL_BATCH');
+	/* six connections (HTTP/1.1) and a second per answer: a batch is through long before INSTALL_TIMEOUT_MS */
+	assert.ok(most / 6 * 1000 <= sw.run('INSTALL_TIMEOUT_MS') / 4);
+	const fetch = sw.sandbox.fetch;
+	let open = 0;
+	let peak = 0;
+	sw.sandbox.fetch = async (input, init) => {
+		peak = Math.max(peak, ++open);
+		await flush();
+		try {
+			return await fetch(input, init);
+		} finally {
+			open--;
+		}
+	};
+	await sw.install();
+	assert.equal(peak, most);
+	const names = sw.run('NAMES');
+	assert.ok(await (await sw.caches.open(names.shell)).match(sw.run('FILES()')), 'complete all the same');
+});
+
+test('install: an update whose crawl cannot reach the code fails — the old worker keeps its complete copy', async () => {
+	for (const [what, breaks] of [
+		['no network', url => { if (url.includes('/src/')) throw new TypeError('Failed to fetch'); }],
+		['one file', url => { if (url.endsWith('/src/core/lazy.js')) throw new TypeError('Failed to fetch'); }]
+	]) {
+		const { a, successor, shell, size } = await newNameSuccessor();
+		const b = successor();
+		assert.notEqual(b.run('NAMES.shell'), shell);
+		const restore = beforeFetch(b, breaks);
+		await assert.rejects(b.install(), /old/, what);
+		assert.equal(b.state.skipped, false, `${what}: B never takes over`);
+		assert.deepEqual(await a.caches.keys(), [shell], `${what}: B leaves nothing behind`);
+		assert.equal((await a.caches.open(shell)).map.size, size);
+		/* A starts offline as before */
+		a.state.online = false;
+		a.run('lastCheck = Date.now()');
+		assert.equal(await (await a.fetchEvent(nav('/desk/'))).response.text(), MINI['/desk/']);
+		assert.ok((await a.fetchEvent(req('/desk/src/core/lazy.js', { destination: 'script' }))).response);
+		/* the browser tries again: now everything answers */
+		restore();
+		const c = successor();
+		await c.install();
+		await c.activate();
+		assert.deepEqual(await a.caches.keys(), [c.run('NAMES.shell')]);
+		assert.deepEqual(JSON.parse(JSON.stringify(c.state.messages)), [{ type: 'desk:update' }]);
+	}
+});
+
+test('install: server errors and login pages fail an update as well; a missing file or a feed that is down does not', async () => {
+	for (const entry of [{ body: 'busy', status: 503 }, LOGIN]) {
+		const { a, files, successor, shell } = await newNameSuccessor();
+		for (const f of Object.keys(files)) if (f !== '/desk/site/config.js') files[f] = entry;
+		await assert.rejects(successor().install());
+		assert.deepEqual(await a.caches.keys(), [shell]);
+	}
+	for (const [file, status] of [['/desk/src/core/lazy.js', 404], [FEED, 503]]) {
+		const { a, files, successor, shell } = await newNameSuccessor();
+		files[file] = { body: 'x', status };
+		const b = successor();
+		await b.install();
+		await b.activate();
+		assert.ok(b.state.skipped, `${file} ${status}: installed`);
+		assert.ok(!(await a.caches.keys()).includes(shell));
+	}
+});
+
+test('install: a cache.put() that fails (storage full) fails the update, the old copy stays', async () => {
+	const { a, successor, shell } = await newNameSuccessor();
+	const b = successor();
+	const open = a.caches.open.bind(a.caches);
+	a.caches.open = async name => {
+		const cache = await open(name);
+		if (name === b.run('NAMES.shell')) cache.put = async () => { throw new Error('QuotaExceededError'); };
+		return cache;
+	};
+	await assert.rejects(b.install());
+	assert.deepEqual(await a.caches.keys(), [shell]);
+});
+
+test('install: the same cache name, and the first installation, stay tolerant of files that did not arrive', async () => {
+	/* the same name: B crawls into the copy A uses — failing would gain nothing, deleting it would lose it */
+	const { a, b } = await sameNameSuccessor(() => {});
+	const names = a.run('NAMES');
+	const size = (await a.caches.open(names.shell)).map.size;
+	/* a killed install of a third worker left half a copy under another name */
+	await (await a.caches.open('jpkdesk:/desk/:1.5.0-0123abcd')).put(`${ORIGIN}/desk/`, basic('half'));
+	beforeFetch(b, url => { if (url.endsWith('/src/core/lazy.js')) throw new TypeError('Failed to fetch'); });
+	await b.install().catch(() => {});
+	assert.ok((await a.caches.open(names.shell)).map.size >= size - 1, 'the copy in use is never deleted');
+	assert.ok(await (await a.caches.open(names.shell)).match(`${ORIGIN}/desk/src/core/lazy.js`));
+	/* nobody to fall back on: a first visit with an unsteady connection still gets a worker */
+	const first = loadSW({ files: MINI });
+	beforeFetch(first, url => { if (url.endsWith('/src/core/lazy.js')) throw new TypeError('Failed to fetch'); });
+	await first.install();
+	assert.ok(first.state.skipped);
+});
+
+test('install: a copy left by an installation that was cut off does not let the next one replace the old copy half', async () => {
+	const { a, successor, shell, size } = await newNameSuccessor();
+	const b = successor();
+	await (await a.caches.open(b.run('NAMES.shell'))).put(`${ORIGIN}/desk/`, basic('half'));
+	beforeFetch(b, url => { if (url.includes('/src/')) throw new TypeError('Failed to fetch'); });
+	await assert.rejects(b.install());
+	assert.equal(b.state.skipped, false);
+	assert.equal((await a.caches.open(shell)).map.size, size);
 });

@@ -166,6 +166,19 @@ export const trashId = (now = Date.now(), rnd = Math.random()) => now.toString(3
 
 /* ---------- Backup ---------- */
 
+/**
+ * The text of a backup file and its size in bytes (UTF-8): with line breaks and tabs to be readable,
+ * without them when the file would otherwise be larger than max (config.backup.maxBytes).
+ */
+export function backupText(doc, max = Infinity) {
+	const bytes = text => new TextEncoder().encode(text).length;
+	const text = JSON.stringify(doc, null, '\t');
+	const size = bytes(text);
+	if (size <= max) return { text, size };
+	const short = JSON.stringify(doc);
+	return { text: short, size: bytes(short) };
+}
+
 /** Today as YYYY-MM-DD (local time) for file names */
 export function dateStamp(d = new Date()) {
 	const p = n => String(n).padStart(2, '0');

@@ -2,6 +2,8 @@
 
    Tabs, gutter, find bar, wrap mirror and status bar (index.js has the
    descriptor, the draft storage, the drop handler and the config section).
+   The window writes the draft only after a change of its own, and brings in
+   first what a window in another browser tab stored (mergeTabs in model.js).
    win.state.editor is the open window's handle: a dropped file comes in
    through its openFile(). */
 
@@ -9,10 +11,12 @@ import Desk from '../../core/api.js';
 import { labels, winButton, hasSheet, mod, sheet, alert, newId } from '../kit.js';
 import {
 	MAX_MATCHES, MAX_MARKS, MAX_WS_MARKS, WS_MARGIN, WS_RE, WS_CLASS,
+	MAX_UNCHANGED, ENCODINGS,
 	countLines, countWords, countChars, lineCol, pattern as buildPattern,
-	findMatches, replacement as literal, isBinary
+	findMatches, replacement as literal, decodeFile, encodeFile,
+	markOf, nextRev, isEdited, mergeTabs, packDocs, unstored
 } from './model.js';
-import { KEY, cfg, loadDraft } from './index.js';
+import { KEY, cfg, readDraft } from './index.js';
 
 const { h, t, i18n, store } = Desk;
 /* Above this many characters, words and characters are counted after a pause in typing */
@@ -21,9 +25,13 @@ const LAZY_DELAY = 300;
 
 function mount(win, body) {
 	const conf = cfg();
-	const saved = loadDraft();
+	let lastRaw = store.get(KEY);  // the stored draft as this window knows it
+	const saved = readDraft() ?? { tabs: [], current: null, wrap: conf.wrap, ws: conf.invisibles };
 	const lb = labels();
-	const tabs = [];         // { id, name, dirty, handle, ta } — handle: a FileSystemFileHandle, only while the window lives
+	/* { id, name, dirty, pos, eol, bom, enc, missing, rev, base, handle, saving, ta, text } — the fields up to
+	   missing as in the draft, rev/base: model.js; handle: a FileSystemFileHandle, only while the window
+	   lives; saving: the promise of the last save; text: what the textarea holds */
+	const tabs = [];
 	let st = null;           // the current tab
 	let ta = null;           // its textarea
 	let wrapOn = saved.wrap;
@@ -34,6 +42,10 @@ function mount(win, body) {
 	let staleCounts = null;  // a big text: the last words/characters while typing goes on (LAZY_COUNT)
 	let countTimer = 0;
 	let draftOk = true;
+	let view = { wrap: saved.wrap, ws: saved.ws };  // the switches as the draft has them
+	let viewSet = false;     // … and whether they were set here since the last write
+	let moved = false;       // tabs, their order or the current one changed here since the last write
+	const closed = new Map();  // documents closed here since the last write: id → their stored revision
 	let escArmed = false;
 	let caseOn = false;
 	let regexOn = false;
@@ -91,6 +103,7 @@ function mount(win, body) {
 
 	const sPos = h('span', { class: 'ed-pos' });
 	const sCounts = h('span', { class: 'ed-counts' });
+	const sEnc = h('span', { class: 'ed-enc', hidden: true });
 	const sFile = h('span', { class: 'ed-file' });
 	const wrapBtn = lb.bind(h('button', { type: 'button', class: 'ed-wrapbtn', 'aria-pressed': String(wrapOn), onclick: () => setWrap(!wrapOn) }),
 		'editor.wrap', ['text']);
@@ -98,7 +111,7 @@ function mount(win, body) {
 	const wsBtn = lb.bind(h('button', { type: 'button', class: 'ed-wsbtn', text: '¶', 'aria-pressed': String(wsOn), onclick: () => setWs(!wsOn) }),
 		'editor.ws', ['aria-label']);
 	lb.bind(wsBtn, () => t('editor.wsTitle', { keys: i18n.keys('Alt+I') }), ['title']);
-	const status = h('div', { class: 'ed-status' }, sPos, sCounts, sFile, wsBtn, wrapBtn);
+	const status = h('div', { class: 'ed-status' }, sPos, sCounts, sEnc, sFile, wsBtn, wrapBtn);
 
 	const measure = h('span', { class: 'ed-measure', 'aria-hidden': 'true', text: 'MMMMMMMMMM' });
 	const fileInput = h('input', {
@@ -109,8 +122,12 @@ function mount(win, body) {
 		}
 	});
 
-	const wrapBox = h('div', { class: 'ed-wrap' }, hl, ws, mirror, measure);
 	const idBase = `${win.id}-ed`;
+	/* Over the (read-only) text area of a document whose text the draft left out */
+	const lostText = h('p', { id: `${idBase}-missing`, dir: 'auto' });
+	const lostBox = h('div', { class: 'ed-missing', hidden: true }, lostText,
+		lb.bind(h('button', { type: 'button', class: 'btn', onclick: () => openDoc() }), 'editor.open', ['text']));
+	const wrapBox = h('div', { class: 'ed-wrap' }, hl, ws, mirror, measure, lostBox);
 	const main = h('div', { class: 'ed-main', role: 'tabpanel', id: `${idBase}-panel` }, gutter, wrapBox);
 	/* The tablist holds the tabs only; "+" sits beside it in the bar. Each tab's close
 	   button is a pointer shortcut (tabindex -1, hidden from assistive technology) —
@@ -135,13 +152,21 @@ function mount(win, body) {
 		win.setTitle(st.dirty ? t('editor.titleEdited', { name: nameOf(st) }) : nameOf(st));
 	}
 
+	/* Brings a box to n children; make(i) builds child i. Counted here and added in one go: asking the
+	   live list for its length after every change would walk all of it each time */
+	function setRows(box, n, make) {
+		const have = box.childElementCount;
+		const add = document.createDocumentFragment();
+		for (let i = have; i < n; i++) add.append(make(i));
+		box.append(add);
+		for (let i = have; i > n; i--) box.lastElementChild.remove();
+	}
+
 	/* One element per line number; the count follows the text step by step */
 	function renderGutter() {
 		const v = ta.value;
 		const n = countLines(v);
-		const kids = nums.children;
-		while (kids.length < n) nums.append(h('div', { text: String(kids.length + 1) }));
-		while (kids.length > n) nums.lastElementChild.remove();
+		setRows(nums, n, i => h('div', { text: String(i + 1) }));
 		gutter.style.setProperty('--digits', String(Math.max(2, String(n).length)));
 		if (wrapOn) measureLines(v.split('\n'));
 		markLine();
@@ -154,14 +179,13 @@ function mount(win, body) {
 		mirror.style.width = `${width}px`;
 		hlInner.style.width = `${width}px`;
 		wsInner.style.width = `${width}px`;
-		const rows = mirror.children;
-		while (rows.length < lines.length) mirror.append(h('div'));
-		while (rows.length > lines.length) mirror.lastElementChild.remove();
+		setRows(mirror, lines.length, () => h('div'));
+		const rows = Array.from(mirror.children);
 		lines.forEach((line, i) => {
 			if (rows[i].textContent !== line) rows[i].textContent = line;
 		});
-		const heights = Array.from(rows, r => `${r.offsetHeight}px`);
-		const kids = nums.children;
+		const heights = rows.map(r => `${r.offsetHeight}px`);
+		const kids = Array.from(nums.children);
 		heights.forEach((hgt, i) => {
 			if (kids[i].style.height !== hgt) kids[i].style.height = hgt;
 		});
@@ -191,6 +215,7 @@ function mount(win, body) {
 		wsStale = true;
 		refresh();
 		renderMarks();
+		viewSet = true;
 		persist();
 	}
 
@@ -287,6 +312,7 @@ function mount(win, body) {
 		wsStale = true;
 		if (on) refresh();
 		else wsInner.replaceChildren();
+		viewSet = true;
 		persist();
 	}
 
@@ -323,6 +349,8 @@ function mount(win, body) {
 			words: t('editor.words', { n: counts.words }),
 			chars: t('core.characters', { n: counts.chars })
 		});
+		sEnc.textContent = ENCODINGS[st.enc] ?? '';
+		sEnc.hidden = !st.enc;
 		sFile.textContent = note || (draftOk ? nameOf(st) : t('editor.draftFull'));
 		sFile.classList.toggle('is-warn', !draftOk && !note);
 	}
@@ -344,26 +372,104 @@ function mount(win, body) {
 		});
 	};
 
-	const persist = Desk.dom.debounce(() => {
-		draftOk = store.setJson(KEY, {
-			tabs: tabs.map(tab => ({ id: tab.id, text: tab.ta.value, name: tab.name, dirty: tab.dirty, pos: tab.ta.selectionStart })),
-			current: st?.id ?? null,
-			wrap: wrapOn,
-			ws: wsOn
+	/* ---------- The draft ---------- */
+
+	const persist = Desk.dom.debounce(storeDraft, 400);
+	/** Writes now what is still to be written */
+	function flush() {
+		persist.cancel();
+		storeDraft();
+	}
+
+	/* Writes this window's changes — none, no write: the draft may be newer than what is shown here */
+	function storeDraft() {
+		pull();
+		if (!moved && !viewSet && !closed.size && !tabs.some(isEdited)) return;
+		const docs = tabs.map(tab => {
+			tab.pos = tab.ta.selectionStart;
+			return { ...tab, text: tab.text, rev: tab.rev > 0 ? tab.rev : nextRev() };
 		});
+		if (viewSet) view = { wrap: wrapOn, ws: wsOn };
+		/* Full: once more without the text of any unchanged file, so that the changed ones fit */
+		draftOk = [MAX_UNCHANGED, 0].some(room => {
+			const raw = JSON.stringify({ tabs: packDocs(docs, room), current: st?.id ?? null, ...view });
+			if (!store.set(KEY, raw)) return false;
+			lastRaw = raw;
+			return true;
+		});
+		if (draftOk) {
+			tabs.forEach((tab, i) => { tab.rev = tab.base = docs[i].rev; });
+			closed.clear();
+			moved = viewSet = false;
+		}
+		guard();
 		if (ta) renderStatus();
-	}, 400);
+	}
+
+	/* Brings in what a window in another browser tab stored. gone: the draft was removed (reset) —
+	   without that news an unreadable storage must not count as an empty draft */
+	function pull(gone = false) {
+		const raw = store.get(KEY);
+		if (raw === lastRaw || (raw === null && !gone)) return;
+		lastRaw = raw;
+		const draft = raw === null ? { tabs: [], ...view } : readDraft();
+		if (!draft) return;
+		view = { wrap: draft.wrap, ws: draft.ws };
+		const plan = mergeTabs(tabs, draft.tabs, closed);
+		const at = tabs.indexOf(st);
+		const current = plan.find(e => e.tab === st);
+		const next = plan.map(({ tab, doc, id }) => {
+			if (!tab) return makeTab(doc);
+			if (id) Object.assign(tab, { id, base: undefined });
+			if (doc) takeDoc(tab, doc);
+			return tab;
+		});
+		const dropped = tabs.filter(tab => !next.includes(tab));
+		tabs.splice(0, tabs.length, ...(next.length ? next : [makeTab()]));
+		if (!current) switchTo(tabs[Math.min(Math.max(at, 0), tabs.length - 1)]);
+		else if (current.doc) freshView();
+		else renderTabs();
+		dropped.forEach(removeTab);
+		if (plan.some(e => e.id)) {
+			flash(t('editor.bothKept'), 8000);
+			Desk.announce(t('editor.bothKept'));
+		}
+		if (plan.some(e => e.again)) {
+			moved = true;
+			persist();
+		}
+	}
+
+	/* Leaving the page asks only while text would be lost: changed here, and the draft could not be stored */
+	const onLeave = e => {
+		flush();
+		if (unstored(tabs).length) e.preventDefault();
+	};
+	function guard() {
+		if (!draftOk && unstored(tabs).length) addEventListener('beforeunload', onLeave);
+		else removeEventListener('beforeunload', onLeave);
+	}
+
+	/* The last words before the page goes or is put away; back again, another tab may have written */
+	const onVisibility = () => (document.visibilityState === 'hidden' ? flush() : pull());
+	const onShow = () => pull();
+	document.addEventListener('visibilitychange', onVisibility);
+	addEventListener('pagehide', flush);
+	addEventListener('pageshow', onShow);
+	const offStore = Desk.on('store:change', ({ name, external } = {}) => {
+		if (name === KEY && external) pull(true);
+	});
 
 	/* A short message in the status bar (e.g. "12 replaced") */
 	let noteTimer = 0;
-	function flash(text) {
+	function flash(text, ms = 2500) {
 		note = text;
 		renderStatus();
 		clearTimeout(noteTimer);
 		noteTimer = setTimeout(() => {
 			note = '';
 			if (ta) renderStatus();
-		}, 2500);
+		}, ms);
 	}
 
 	/* ---------- Editing ---------- */
@@ -373,6 +479,7 @@ function mount(win, body) {
 		counts = null;
 		gutterDirty = true;
 		wsLines = null;
+		st.rev = nextRev(st.rev);
 		if (!st.dirty) {
 			st.dirty = true;
 			renderTitle();
@@ -385,6 +492,7 @@ function mount(win, body) {
 
 	/* Insert through execCommand so the browser's undo keeps working */
 	function insert(a, b, text) {
+		if (ta.readOnly) return;
 		const before = document.activeElement;
 		ta.focus({ preventScroll: true });
 		ta.setSelectionRange(a, b);
@@ -416,7 +524,7 @@ function mount(win, body) {
 				escArmed = true;
 				return;
 			}
-			if (e.key === 'Tab' && !escArmed && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+			if (e.key === 'Tab' && !escArmed && !ta.readOnly && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
 				e.preventDefault();
 				insert(ta.selectionStart, ta.selectionEnd, '\t');
 			}
@@ -428,31 +536,100 @@ function mount(win, body) {
 
 	const pristine = tab => !tab.ta.value && !tab.name && !tab.dirty;
 
-	/* A new tab right of the current one; restored tabs (doc) keep their order */
-	function addTab(doc) {
-		if (tabs.length >= conf.maxTabs) {
-			flash(t('editor.tooManyTabs', { n: conf.maxTabs }));
-			return null;
-		}
+	/* A tab with its textarea, not in the list yet; doc: a stored document, else an empty one */
+	function makeTab(doc) {
 		const tab = {
-			id: doc?.id || newId(), name: doc?.name || null, dirty: !!doc?.dirty, handle: null,
+			id: doc?.id || newId(), name: null, dirty: false, pos: 0, handle: null, saving: null,
 			ta: h('textarea', {
 				class: 'ed-text', name: 'document', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off',
 				wrap: wrapOn ? 'soft' : 'off', hidden: true
 			})
 		};
-		tab.ta.value = doc?.text || '';
-		if (doc?.pos) tab.ta.setSelectionRange(doc.pos, doc.pos);
+		Object.defineProperty(tab, 'text', { get: () => tab.ta.value });
+		if (doc) takeDoc(tab, doc);
 		lb.bind(tab.ta, 'editor.text', ['aria-label']);
 		wire(tab.ta);
 		wrapBox.append(tab.ta);
-		if (doc) tabs.push(tab);
-		else tabs.splice(st ? tabs.indexOf(st) + 1 : tabs.length, 0, tab);
 		return tab;
 	}
 
+	/* The stored state of a document into its tab; one that is open already keeps cursor and scroll */
+	function takeDoc(tab, doc) {
+		const el = tab.ta;
+		if (tab.base === undefined || el.value !== doc.text) {
+			const pos = tab.base === undefined ? doc.pos : el.selectionStart;
+			const { scrollTop, scrollLeft } = el;
+			el.value = doc.text;
+			el.setSelectionRange(pos, pos);
+			el.scrollTop = scrollTop;
+			el.scrollLeft = scrollLeft;
+		}
+		if (tab.name !== doc.name) tab.handle = null;
+		setMeta(tab, doc);
+		tab.name = doc.name;
+		tab.dirty = doc.dirty;
+		tab.pos = el.selectionStart;
+		tab.rev = tab.base = markOf(doc);
+	}
+
+	/* What belongs to the text of a document besides the text itself */
+	function setMeta(tab, { eol, bom, enc, missing = false }) {
+		Object.assign(tab, { eol, bom, enc, missing });
+		tab.ta.readOnly = missing;
+		if (missing) tab.ta.setAttribute('aria-describedby', lostText.id);
+		else tab.ta.removeAttribute('aria-describedby');
+	}
+
+	function removeTab(tab) {
+		resizer.unobserve(tab.ta);
+		tab.ta.remove();
+	}
+
+	/* A new tab right of the current one */
+	function addTab() {
+		if (tabs.length >= conf.maxTabs) {
+			flash(t('editor.tooManyTabs', { n: conf.maxTabs }));
+			return null;
+		}
+		const tab = makeTab();
+		tabs.splice(st ? tabs.indexOf(st) + 1 : tabs.length, 0, tab);
+		return tab;
+	}
+
+	/* The user goes to a tab: the draft remembers it */
+	function goTo(tab) {
+		if (tab === st) return;
+		switchTo(tab);
+		moved = true;
+		persist();
+	}
+
+	/* The current tab shows another text: gutter, mirror and counts start from scratch */
+	function freshView() {
+		resetCounts();
+		nums.replaceChildren();
+		mirror.replaceChildren();
+		curLine = null;
+		gutterDirty = true;
+		wsLines = null;
+		renderLost();
+		syncScroll();
+		renderTitle();
+		renderTabs();
+		if (!findBar.hidden && fInput.value) scan(false);
+		else renderMarks();
+		refresh();
+	}
+
+	function renderLost() {
+		lostBox.hidden = !st.missing;
+		lostText.textContent = st.missing ? t('editor.missingText', { name: nameOf(st) }) : '';
+	}
+
+	/* The focus moves on with the text when it was there; the find bar and the tabs keep it */
 	function switchTo(tab) {
 		if (!tab || tab === st) return;
+		const hadFocus = !!st && document.activeElement === st.ta;
 		if (st) {
 			st.ta.hidden = true;
 			resizer.unobserve(st.ta);
@@ -461,20 +638,8 @@ function mount(win, body) {
 		ta = tab.ta;
 		ta.hidden = false;
 		resizer.observe(ta);
-		/* Another text: gutter, mirror and counts start from scratch */
-		resetCounts();
-		nums.replaceChildren();
-		mirror.replaceChildren();
-		curLine = null;
-		gutterDirty = true;
-		wsLines = null;
-		syncScroll();
-		renderTitle();
-		renderTabs();
-		if (!findBar.hidden && fInput.value) scan(false);
-		else renderMarks();
-		refresh();
-		persist();
+		if (hadFocus) ta.focus({ preventScroll: true });
+		freshView();
 	}
 
 	function renderTabs() {
@@ -488,7 +653,7 @@ function mount(win, body) {
 					'aria-label': tab.dirty ? t('editor.titleEdited', { name }) : null,
 					'aria-selected': String(isCurrent), 'aria-controls': main.id, 'aria-keyshortcuts': 'Delete', tabindex: isCurrent ? '0' : '-1',
 					onclick: () => {
-						switchTo(tab);
+						goTo(tab);
 						ta.focus({ preventScroll: true });
 					}
 				},
@@ -506,17 +671,17 @@ function mount(win, body) {
 	/* A changed tab asks first; the last tab closing leaves a fresh, empty one */
 	async function closeTab(tab) {
 		if (tab.dirty) {
-			switchTo(tab);
-			if (!(await confirmDiscard())) return;
+			goTo(tab);
+			if (!(await confirmDiscard(tab))) return;
 		}
 		const i = tabs.indexOf(tab);
 		if (i < 0) return;
 		tabs.splice(i, 1);
-		tab.ta.remove();
-		resizer.unobserve(tab.ta);
+		removeTab(tab);
+		if (tab.base !== undefined) closed.set(tab.id, tab.base);
 		if (st === tab) {
 			st = null;
-			switchTo(tabs[Math.min(i, tabs.length - 1)] || addTab());
+			goTo(tabs[Math.min(i, tabs.length - 1)] || addTab());
 		} else {
 			renderTabs();
 			persist();
@@ -526,7 +691,7 @@ function mount(win, body) {
 
 	function stepTab(dir) {
 		const i = tabs.indexOf(st);
-		switchTo(tabs[(i + dir + tabs.length) % tabs.length]);
+		goTo(tabs[(i + dir + tabs.length) % tabs.length]);
 	}
 
 	/* Arrow keys walk the tabs (and select them), Delete closes one */
@@ -542,7 +707,7 @@ function mount(win, body) {
 		const to = { [fwd]: i + 1, [bwd]: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
 		if (to !== undefined) {
 			e.preventDefault();
-			switchTo(tabs[(to + tabs.length) % tabs.length]);
+			goTo(tabs[(to + tabs.length) % tabs.length]);
 			tabList.querySelector('.ed-tab.is-current .ed-tab-btn')?.focus();
 		} else if (e.key === 'Delete') {
 			e.preventDefault();
@@ -552,44 +717,39 @@ function mount(win, body) {
 
 	/* ---------- Documents and files ---------- */
 
-	/* A whole document into the current tab (a fresh textarea value clears its undo — it is new) */
-	function setDoc(text, name, fileHandle) {
-		ta.value = text;
+	/* A file read by decodeFile() into the current tab (a fresh textarea value clears its undo — it is new) */
+	function setDoc(doc, name, fileHandle) {
+		ta.value = doc.text;
 		st.name = name;
 		st.dirty = false;
 		st.handle = fileHandle;
-		resetCounts();
-		/* A whole new text: start the gutter and the mirror from scratch */
-		nums.replaceChildren();
-		mirror.replaceChildren();
-		curLine = null;
-		gutterDirty = true;
-		wsLines = null;
+		st.rev = nextRev(st.rev);
+		setMeta(st, doc);
 		ta.setSelectionRange(0, 0);
 		ta.scrollTop = 0;
 		ta.scrollLeft = 0;
-		renderTitle();
-		renderTabs();
-		if (fInput.value) scan(false);
-		refresh();
-		persist();
-		persist.flush();
+		freshView();
+		flush();
 	}
 
-	function markSaved(name) {
-		st.name = name;
-		st.dirty = false;
+	/* text: what the file holds now — anything typed while it was written is still unsaved */
+	function markSaved(tab, name, text) {
+		tab.name = name;
+		tab.dirty = tab.text !== text;
+		if (tab.enc === 'windows-1252') tab.enc = undefined;
+		tab.rev = nextRev(tab.rev);
+		/* The tab or the window was closed meanwhile */
+		if (!ta || !tabs.includes(tab)) return;
 		renderTitle();
 		renderTabs();
-		persist();
-		persist.flush();
+		flush();
 	}
 
-	/* true when it is fine to replace the document */
-	async function confirmDiscard() {
-		if (!st.dirty) return true;
+	/* true when it is fine to give the document up */
+	async function confirmDiscard(tab) {
+		if (!tab.dirty) return true;
 		const r = await sheet(win, {
-			title: t('editor.askSave', { name: nameOf(st) }),
+			title: t('editor.askSave', { name: nameOf(tab) }),
 			text: t('editor.askSaveText'),
 			buttons: [
 				{ id: 'discard', label: t('editor.discard'), danger: true },
@@ -598,14 +758,17 @@ function mount(win, body) {
 			],
 			cancel: 'cancel'
 		});
-		if (r === 'save') return saveDoc(false);
+		if (r === 'save') return (await saveDoc(false, tab)) && !tab.dirty;
 		return r === 'discard';
 	}
 
 	function newDoc() {
 		/* At the tab limit addTab() only shows a note; the focus still goes back to the text */
 		const tab = addTab();
-		if (tab) switchTo(tab);
+		if (tab) {
+			tab.rev = nextRev();
+			goTo(tab);
+		}
 		ta.focus();
 	}
 
@@ -614,25 +777,26 @@ function mount(win, body) {
 			alert(win, { title: t('editor.tooBig'), text: t('editor.tooBigText', { name: file.name, size: i18n.fmtBytes(conf.maxFileBytes) }) });
 			return false;
 		}
-		let text;
+		let doc;
 		try {
-			text = await file.text();
+			doc = decodeFile(new Uint8Array(await file.arrayBuffer()));
 		} catch {
 			alert(win, { title: t('editor.readError'), text: file.name });
 			return false;
 		}
-		if (isBinary(text)) {
+		if (!ta) return false;
+		if (!doc) {
 			alert(win, { title: t('editor.notText'), text: t('editor.notTextText', { name: file.name }) });
 			return false;
 		}
-		/* An empty, unnamed tab takes the file; otherwise it gets a tab of its own */
-		if (!pristine(st)) {
-			const tab = addTab();
-			if (!tab) return false;
-			switchTo(tab);
-		}
-		setDoc(text, file.name, fileHandle);
+		/* The tab still waiting for this file's text, or an empty, unnamed one takes it; otherwise it
+		   gets a tab of its own */
+		const tab = tabs.find(x => x.missing && x.name === file.name) ?? (pristine(st) ? st : addTab());
+		if (!tab) return false;
+		goTo(tab);
+		setDoc(doc, file.name, fileHandle);
 		ta.focus();
+		if (doc.enc === 'windows-1252') alert(win, { title: t('editor.oldEncoding'), text: t('editor.oldEncodingText', { name: file.name }) });
 		return true;
 	}
 
@@ -651,36 +815,64 @@ function mount(win, body) {
 		}
 	}
 
-	async function write(fh, text) {
+	async function write(fh, data) {
 		const w = await fh.createWritable();
-		await w.write(text);
+		await w.write(data);
 		await w.close();
 	}
 
-	async function saveDoc(as) {
-		const text = ta.value;
-		const name = st.name || `${t('editor.untitled')}.txt`;
+	/* The document is fixed at the start: while a save waits, another tab may become the current one.
+	   Saves of one document run one after the other → Promise<boolean> */
+	function saveDoc(as, tab = st) {
+		tab.saving = Promise.resolve(tab.saving).then(() => saveTab(as, tab));
+		return tab.saving;
+	}
+
+	async function saveTab(as, tab) {
+		if (!ta || !tabs.includes(tab)) return false;
+		if (tab.missing) {
+			await alert(win, { title: t('editor.missing'), text: t('editor.missingText', { name: nameOf(tab) }) });
+			return false;
+		}
+		const picker = typeof window.showSaveFilePicker === 'function';
+		/* Asked before the picker, which already empties the file it returns. A download never
+		   touches the original */
+		if (tab.enc === 'windows-1252' && !as && (tab.handle || picker)) {
+			const r = await askConvert(tab);
+			if (r === 'as') as = true;
+			else if (r !== 'convert') return false;
+		}
+		const name = tab.name || `${t('editor.untitled')}.txt`;
 		try {
-			if (st.handle && !as) {
-				await write(st.handle, text);
-				markSaved(st.handle.name);
-				return true;
+			let fh = as ? null : tab.handle;
+			if (!fh && picker) fh = await window.showSaveFilePicker({ suggestedName: name });
+			const { text } = tab;
+			const data = encodeFile(text, tab);
+			if (fh) {
+				await write(fh, data);
+				tab.handle = fh;
+			} else {
+				Desk.dom.saveFile(data, name, 'text/plain;charset=utf-8');
 			}
-			if (typeof window.showSaveFilePicker === 'function') {
-				const fh = await window.showSaveFilePicker({ suggestedName: name });
-				await write(fh, text);
-				st.handle = fh;
-				markSaved(fh.name);
-				return true;
-			}
+			markSaved(tab, fh?.name ?? name, text);
+			return true;
 		} catch (err) {
 			if (err?.name !== 'AbortError') alert(win, { title: t('editor.writeError'), text: err?.message ?? '' });
 			return false;
 		}
-		Desk.dom.saveFile(text, name, 'text/plain;charset=utf-8');
-		markSaved(name);
-		return true;
 	}
+
+	/* Without a file handle "Save" asks for the place anyway, so "Save as" would be the same */
+	const askConvert = tab => sheet(win, {
+		title: t('editor.askConvert', { name: nameOf(tab) }),
+		text: t('editor.askConvertText'),
+		buttons: [
+			{ id: 'cancel', label: t('core.cancel') },
+			...(tab.handle ? [{ id: 'as', label: t('editor.saveAs') }] : []),
+			{ id: 'convert', label: t('editor.doConvert'), primary: true }
+		],
+		cancel: 'cancel'
+	});
 
 	/* ---------- Find and replace ---------- */
 
@@ -886,13 +1078,18 @@ function mount(win, body) {
 
 	/* ---------- Closing the window ---------- */
 
+	/* The cursors go into the draft as well */
+	function flushAll() {
+		if (tabs.some(tab => tab.ta.selectionStart !== tab.pos)) moved = true;
+		flush();
+	}
+
 	/* The draft keeps every tab, so closing loses nothing — unless the browser could not
 	   store it (storage full or blocked): then changed documents are saved first or given up */
 	function beforeClose() {
-		persist();
-		persist.flush();
-		const dirty = tabs.filter(tab => tab.dirty);
-		if (draftOk || !dirty.length) return true;
+		flushAll();
+		const dirty = unstored(tabs);
+		if (!dirty.length) return true;
 		return (async () => {
 			const r = await sheet(win, {
 				title: t('editor.askClose', { n: dirty.length }),
@@ -908,15 +1105,15 @@ function mount(win, body) {
 			if (r !== 'save') return false;
 			for (const tab of dirty) {
 				if (!tabs.includes(tab)) continue;
-				switchTo(tab);
-				if (!(await saveDoc(false))) return false;
+				goTo(tab);
+				if (!(await saveDoc(false, tab)) || tab.dirty) return false;
 			}
 			return true;
 		})();
 	}
 
 	win.state.editor = {
-		first: true, persist, lb, reveal, resizer, renderTitle, renderStatus, renderCount, renderTabs, beforeClose,
+		first: true, persist, lb, reveal, resizer, renderTitle, renderStatus, renderCount, renderTabs, renderLost, beforeClose,
 		get ta() { return ta; },
 		/* A file from outside (the drop handler in index.js): its own tab → Promise<boolean> */
 		openFile: file => readFile(file, null),
@@ -928,26 +1125,32 @@ function mount(win, body) {
 			{ label: t('editor.nextTab'), shortcut: 'Alt+PageDown', disabled: tabs.length < 2, run: () => stepTab(1) },
 			{ label: t('editor.prevTab'), shortcut: 'Alt+PageUp', disabled: tabs.length < 2, run: () => stepTab(-1) },
 			'-',
-			{ label: t('editor.save'), shortcut: 'Mod+S', run: () => saveDoc(false) },
-			{ label: t('editor.saveAs'), shortcut: 'Mod+Shift+S', run: () => saveDoc(true) },
+			{ label: t('editor.save'), shortcut: 'Mod+S', disabled: st.missing, run: () => saveDoc(false) },
+			{ label: t('editor.saveAs'), shortcut: 'Mod+Shift+S', disabled: st.missing, run: () => saveDoc(true) },
 			'-',
 			{ label: t('editor.find'), shortcut: 'Mod+F', run: openFind },
 			{ label: t('editor.wrapMenu'), shortcut: 'Alt+Z', checkbox: true, checked: wrapOn, run: () => setWrap(!wrapOn) },
 			{ label: t('editor.ws'), shortcut: 'Alt+I', checkbox: true, checked: wsOn, run: () => setWs(!wsOn) }
 		],
 		close() {
+			/* First: it may bring in changes from outside, which asks for new frames and timers */
+			flushAll();
+			persist.cancel();
 			resizer.disconnect();
 			cancelAnimationFrame(raf);
 			cancelAnimationFrame(wsRaf);
 			clearTimeout(noteTimer);
 			clearTimeout(countTimer);
-			persist();
-			persist.flush();
+			offStore();
+			document.removeEventListener('visibilitychange', onVisibility);
+			removeEventListener('pagehide', flush);
+			removeEventListener('pageshow', onShow);
+			removeEventListener('beforeunload', onLeave);
 			ta = null;
 		}
 	};
 
-	for (const doc of saved.tabs) addTab(doc);
+	tabs.push(...(saved.tabs.length ? saved.tabs.map(makeTab) : [makeTab()]));
 	switchTo(tabs.find(tab => tab.id === saved.current) || tabs[0]);
 }
 
@@ -976,6 +1179,7 @@ export default {
 		ed.renderTabs();
 		ed.renderStatus();
 		ed.renderCount();
+		ed.renderLost();
 	},
 
 	beforeClose: win => win.state.editor?.beforeClose() ?? true,

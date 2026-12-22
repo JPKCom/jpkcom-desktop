@@ -10,6 +10,91 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The versi
 
 ## [Unreleased]
 
+## [1.4.1] — 2026-12-22
+
+Fixes throughout the desktop: no lost text in Editor, Notes and Tasks — also with the desktop open in
+several browser tabs, with full storage, or when the page closes at once —, links that open the page they
+name, a start and an offline copy that survive bad connections, a logout that reaches every tab, and
+keyboard, window and speed fixes. Updating a site: see the upgrade notes below.
+
+### Upgrade notes
+
+- Upload `sw.js`, `locales/` and `src/` together (`docs/deploy.md` §14 "Updating to a new version").
+- `site/config.js`: raise `backup.maxBytes` to `16777216` or remove the key. With the old value (5 MiB) the
+  desktop warns in the console at every start, because it could write a backup it then refuses to read.
+- A config section of the wrong shape now falls back to its default with a warning, and
+  `npm run validate:strict` fails on it. `notify: null` therefore means the default feeds; to switch
+  the news off, leave `notify` out of `modules`.
+- The offline copy takes `.js`, `.mjs` and `.css` files only with their proper content types — the ones
+  browsers require anyway (`docs/deploy.md` §7). Answer with status 503 during maintenance.
+- An update installs for returning visitors only when every code file arrived: a code file that always
+  answers 5xx, 408 or 429 holds it back (a 404 does not).
+- Links copied from 1.4.0 to a page with `%26`, `%23`, `%3F`, `%25` or `%2F` in its address are ambiguous
+  and have to be copied again.
+- Own code: `Desk.toTrash()` answers `false` when the entry could not be stored — keep the item then.
+  `wm.rect(win)` is the wanted geometry and can be larger than the workspace; `wm.rectOf(win)` is what is
+  shown. An element with `aria-modal="true"` outside a window pauses the window shortcuts.
+
+### Changed
+
+- `backup.maxBytes` is 16 MiB by default (was 5 MiB).
+- Notes and Tasks: the selected note and the filter belong to each window and no longer follow another
+  browser tab.
+- Editor: unchanged files of more than 1,048,576 characters together are not kept in the draft; after a
+  reload their tab says so and offers to open the file again.
+- Settings → Reset: the question focuses Cancel.
+- `docs/deploy.md` §14 describes a complete update: the files of the project belong together and are replaced together.
+
+### Fixed
+
+- Editor: with the desktop open in several browser tabs, closing or using an older editor window no longer
+  overwrites newer drafts; changes are merged document by document, and a document changed on both sides
+  stays open twice.
+- Editor: files that are not UTF-8 are read as Windows-1252 with a message, and saving asks before it
+  converts them; UTF-16 files stay UTF-16. Saving keeps the line endings and the byte order mark.
+- Editor: a save that takes time stays with its document, and text typed meanwhile still counts as unsaved.
+- Editor: leaving the page asks when unsaved text could not be stored; choosing to stay after Restart or
+  Shut down brings the desktop back.
+- Editor: files with tens of thousands of lines no longer block the page while the line numbers are built,
+  and Alt+Page Up/Down keeps the keyboard focus in the text.
+- Editor, Notes and Tasks keep the last words typed before the page is closed, reloaded or hidden.
+- Notes and Tasks in several browser tabs: typing no longer overwrites another note or newer text; changes
+  are merged entry by entry.
+- Deleting a note or task while the browser storage is full no longer loses it: it stays, and a question
+  offers to delete it permanently.
+- Tasks: the grip reorders by mouse and touch, and the click that ends editing a task counts.
+- Backup: restoring one that does not fit changes nothing and says so, and the desktop accepts every backup
+  it can write.
+- Settings → Reset: a key held down no longer answers the question.
+- Reader: a link in the address bar wins over the page the session restores in the same window, and
+  addresses with `%26`, `%23`, `%3F`, `%25` or `%2F` lead back to their page.
+- Reader: crafted SVG or `srcset` attributes can no longer freeze the desktop.
+- Reader: links within a page move the focus to their target and open a closed `<details>` around it; a link
+  to the desktop itself opens a new tab instead of an empty window.
+- Start: when a file does not load, the desktop says so and offers a reload instead of staying blank; a
+  config section such as `boot: null` no longer stops it.
+- Service worker: an update interrupted by a lost connection or server errors no longer deletes the complete
+  older copy, a short outage of `site/config.js` no longer leaves the worker on the default settings, and a
+  login page the server redirects to is no longer taken for a new version.
+- Service worker: a changed Content-Security-Policy or Permissions-Policy reaches returning visitors without
+  a change of any file.
+- Private bookmarks: logging out in one browser tab hides them in every open tab, and the terminal's
+  `logout` also ends a kept login that is not open at the moment.
+- Weather: withdrawing the location consent removes the stored position at once and shows the weather of the
+  default place.
+- Calculator: whole numbers up to 9,007,199,254,740,991 are exact, and every key stays in reach in low
+  windows (a phone on its side, 200 % zoom).
+- Search: a click on the magnifier closes the open search.
+- Windows: side by side leaves the active window on top; a browser window that is narrow for a while no
+  longer shrinks the desktop windows for good; a web window that finishes loading no longer takes the
+  keyboard from the search, All apps or a question.
+- Keyboard: focus no longer disappears behind windows, and window shortcuts pause while a question or All
+  apps is open.
+- High contrast (forced colours): accent colours, the selected search result, the current catalog group, the
+  task filter and the running dot in the Dock are visible.
+- Speed: sorting in Catalog and search is much faster with large collections, and the loading spinner stops
+  once a page is loaded.
+
 ## [1.4.0] — 2026-10-09
 
 Fixes for the service worker and for several desktops on one origin: an update check that stops as soon
@@ -605,7 +690,8 @@ Initial open-source release under the MIT License.
   builder and check, i18n check, site manifest validator, vault sealing tool, PWA icon renderer,
   headless browser check, and a `node --test` suite for the pure parts of every package.
 
-[Unreleased]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.1.0...v1.2.0

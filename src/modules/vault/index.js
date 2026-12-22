@@ -21,12 +21,14 @@
      available() → boolean            WebCrypto present (secure context)
      unlock(user, pass) → 'ok' | 'denied' | 'offline' | 'unsupported'
      keep() → Promise<boolean>        store the login on this device
-     lock() → Promise                 hide the bookmarks, forget a kept login
+     lock() → Promise                 hide the bookmarks in every open tab, forget a kept login
      forget() → Promise               forget a kept login only
      resume() → Promise               reopen a kept login (runs on 'desk:ready')
      user() → name | null     unlocked() → boolean
      summary() → [{ id, name, count }]   the unlocked groups (name in the current language)
    Event 'vault:change' { unlocked, user } after every unlock and lock.
+   A lock() reaches the other tabs of this installation through the BroadcastChannel
+   '<namespace>-vault' (where the browser has one): they lock without passing it on.
    Terminal commands (contribution 'terminal', hidden from help): login, logout.
    Settings → Reset shows the vault's row only while it is unlocked or a login
    is kept on this device (visible(), §14) — otherwise nothing there tells a
@@ -39,11 +41,15 @@ import {
 
 const SOURCE = 'vault';
 const STORE = 'login';
+const LOGOUT = 'logout';   // the one message of the channel
 
 let D = null;          // the Desk API
 let cfg = null;        // cleaned config.vault
 let current = null;    // { user, key, file, groups }
 let kept = false;      // a login is kept in IndexedDB (written by keep(), found by resume())
+let mine = null;       // id of the record this tab's last keep() wrote
+let logouts = 0;       // counts the logouts, here or in another tab: a resume() or keep() under way gives up
+let channel = null;    // BroadcastChannel to the other tabs, null where there is none
 
 /* The reset row follows unlocked || kept; Settings redraws on 'storage:groups' */
 const groupsChanged = () => D?.emit('storage:groups', { id: 'vault' });
@@ -54,7 +60,7 @@ function setKept(on) {
 	groupsChanged();
 }
 
-/* ---------- IndexedDB: one record { key, file, user } ---------- */
+/* ---------- IndexedDB: one record { key, file, user, id } ---------- */
 
 function idb(mode, fn) {
 	return new Promise((resolve, reject) => {
@@ -90,6 +96,13 @@ function idb(mode, fn) {
 
 const recall = () => idb('readonly', s => s.get(STORE));
 const forget = () => idb('readwrite', s => s.delete(STORE)).catch(() => { /* no IndexedDB */ }).then(() => setKept(false));
+
+/* Only the record with this id: a login that another tab kept in the meantime stays */
+const drop = id => idb('readwrite', s => {
+	const r = s.get(STORE);
+	r.onsuccess = () => { if (r.result?.id === id) s.delete(STORE); };
+	return r;
+}).catch(() => { /* no IndexedDB */ });
 
 /* ---------- Files ---------- */
 
@@ -200,8 +213,17 @@ async function unlock(user, pass) {
 /** The CryptoKey goes into IndexedDB as it is: usable there, not readable */
 async function keep() {
 	if (!current) return false;
+	const at = logouts;
 	try {
-		await idb('readwrite', s => s.put({ key: current.key, file: current.file, user: current.user }, STORE));
+		/* Built before the wait for the database: a logout meanwhile empties current. id: whose record it is (drop()) */
+		const rec = { key: current.key, file: current.file, user: current.user, id: crypto.randomUUID() };
+		await idb('readwrite', s => s.put(rec, STORE));
+		/* Logged out while it was written: nothing stays behind */
+		if (at !== logouts) {
+			await drop(rec.id);
+			return false;
+		}
+		mine = rec.id;
 		setKept(true);
 		return true;
 	} catch {
@@ -209,23 +231,54 @@ async function keep() {
 	}
 }
 
+/* The other tabs hear of it once the kept login is gone, so none that is just starting opens it again */
 function lock() {
+	logouts++;
+	mine = null;
 	eject();
 	changed();
-	return forget();
+	return forget().then(() => {
+		try {
+			channel?.postMessage(LOGOUT);
+		} catch { /* this tab is locked, that is what counts */ }
+	});
+}
+
+/* Logged out in another tab: the same here, without telling anyone. That tab has removed the kept login;
+   one this tab wrote after that, before the message arrived, goes as well */
+function lockedElsewhere() {
+	logouts++;
+	kept = false;
+	if (mine) drop(mine);
+	mine = null;
+	if (eject()) changed();
+	else groupsChanged();
+}
+
+function listen() {
+	channel?.close?.();
+	channel = null;
+	if (typeof BroadcastChannel !== 'function') return;
+	try {
+		channel = new BroadcastChannel(D.store.key('vault'));
+		channel.onmessage = e => { if (e.data === LOGOUT) lockedElsewhere(); };
+	} catch {
+		channel = null;
+	}
 }
 
 /* At start: a kept login opens the vault again. Gone file = changed
    credentials → forget; offline (never cached) → just stay locked */
 async function resume() {
 	if (!available() || current) return;
+	const at = logouts;
 	let rec;
 	try {
 		rec = await recall();
 	} catch {
 		return;
 	}
-	if (rec == null) return;
+	if (rec == null || at !== logouts) return;
 	/* a login is kept here (also while offline): Settings → Reset may offer to forget it */
 	setKept(true);
 	const key = typeof CryptoKey === 'function' && rec.key instanceof CryptoKey ? rec.key : null;
@@ -250,7 +303,7 @@ async function resume() {
 		await forget();
 		return;
 	}
-	if (current) return;   // a login in the meantime wins
+	if (current || at !== logouts) return;   // a login or logout in the meantime wins
 	inject(data, { user: rec.user, key, file: rec.file });
 	changed();
 }
@@ -305,13 +358,16 @@ async function login(args, io) {
 	if (answer != null && D.i18n.isYes(answer)) dim(io, t(await keep() ? 'kept' : 'keepFail'));
 }
 
+/* A kept login counts even when it is not open (started offline, its file still loading):
+   the next start would open the bookmarks without a password */
 async function logout(args, io) {
-	if (!service.user()) {
+	if (!current && await recall().catch(() => null) == null) {
 		err(io, t('notLoggedIn'));
 		return;
 	}
+	const open = current !== null;
 	await lock();
-	say(io, t('loggedOut'));
+	say(io, t(open ? 'loggedOut' : 'loggedOutKept'));
 }
 
 /* ---------- Descriptor ---------- */
@@ -338,6 +394,7 @@ export default {
 		cfg = desk.modules.config('vault') ?? cleanConfig(desk.config.vault);
 		if (!cfg.salt) console.warn(`[vault] ${EMPTY_SALT_WARNING}`);
 		if (!available() && desk.config.debug) console.info('[vault] no WebCrypto here (not a secure context?) — login is unavailable');
+		listen();
 		desk.provide('vault', service);
 		desk.once('desk:ready', () => {
 			resume().catch(e => console.warn('[vault] resume failed:', e));

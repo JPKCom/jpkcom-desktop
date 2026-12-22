@@ -6,6 +6,15 @@
 	"authors": [{ "name": "Jean Pierre Kolb", "url": "https://www.jpkc.com/" }],
 	"items": [
 		{
+			"id": "jpkcom-desktop-1.4.1",
+			"url": "../content/de/changelog.html?release=1.4.1",
+			"title": "JPKCom Desktop 1.4.1 ist erschienen",
+			"summary": "Editor, Notizen und Aufgaben funktionieren in mehreren Browser-Tabs gleichzeitig, Links öffnen die Seite, die sie nennen, und Start und Offline-Kopie kommen besser mit schlechten Verbindungen zurecht.",
+			"content_text": "JPKCom Desktop 1.4.1 schützt gespeicherte Texte besser und verbessert Links, Offline-Nutzung, Tastaturbedienung und Tempo. Die Einzelheiten stehen in den Versionshinweisen.",
+			"date_published": "2026-12-22T19:15:00+01:00",
+			"tags": ["release"]
+		},
+		{
 			"id": "jpkcom-desktop-1.4.0",
 			"url": "../content/de/changelog.html?release=1.4.0",
 			"title": "JPKCom Desktop 1.4.0 ist erschienen",

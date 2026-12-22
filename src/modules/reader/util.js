@@ -299,6 +299,14 @@ export function createLru(max = DEFAULT_CACHE) {
 	};
 }
 
+/** Opens the closed <details> around el, up to root — a link target inside one shows, as in the browser.
+    The one whose summary holds el stays as it is: a summary always shows. */
+export function openDetails(el, root) {
+	for (let part = el, box = el.parentElement; box && part !== root; part = box, box = box.parentElement) {
+		if (box.localName === 'details' && part.localName !== 'summary') box.open = true;
+	}
+}
+
 /* ---------- Per-window history: { list: [{ url, scroll }], idx } ---------- */
 
 export const createHistory = () => ({ list: [], idx: -1 });

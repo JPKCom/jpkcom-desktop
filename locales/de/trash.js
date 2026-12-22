@@ -16,5 +16,7 @@ export default {
 	meta: '{source} · gelöscht {when}',
 	none: 'Der Papierkorb ist leer.',
 	untitled: 'Ohne Titel',
+	notBack: 'Das Objekt konnte nicht zurückgelegt werden',
+	notBackText: 'Es bleibt im Papierkorb. Wahrscheinlich ist der Speicher im Browser voll.',
 	noType: 'Die App, zu der dieses Objekt gehört, ist nicht geladen'
 };

@@ -25,7 +25,7 @@ other service at the moment of use (`service('wm')?.…`), so it also boots with
 | `menubar-fit.js` | `body.mb-tight` and the app-name tooltip |
 | `title-fit.js` | WM decorator: `--title-side`, `.is-folded`, "More actions" |
 | `dock.js`, `dock.css` | the dock — service `dock`; `cleanPins(v, max, resolve?)` (pure): a stored pin list → valid ids, each through `resolve` (the dock passes `pinTarget`), no duplicates (first wins), at most `max`; `pinTarget(id, get, canPin?)` (pure): the id a pin stands for — an alias's target, unless the target is itself still an alias (cycle) or cannot be pinned while the alias can |
-| `desktop-icons.js`, `desktop-icons.css` | desktop icons — service `desktop`; `desktopApps(apps)` (pure): the apps with `desktop: true`, never an alias (it inherits its target's flag, ARCHITECTURE §7) |
+| `desktop-icons.js`, `desktop-icons.css` | desktop icons — service `desktop`; `desktopApps(apps)` (pure): the apps with `desktop: true`, never an alias (it inherits its target's flag, ARCHITECTURE §7); `covered(rect, rects)` (pure): an icon that windows hide completely (on a phone: any open window) is no Tab stop until a part of it shows |
 | `launcher.js`, `launcher.css` | "All apps" — service `launcher`; `launcherEntries(apps)` (pure): never the launcher, dropped files or collection items — alias items (`item: true`, a bookmark pointing at an app) included; the Catalog apps themselves (kind `collection`, e.g. Bookmarks, Showcase) are listed. About this desktop counts the same set |
 | `shortcuts.js` | shortcut registry — service `shortcuts` |
 | `context-menu.js` | context menus — service `contextmenu` |
@@ -92,6 +92,13 @@ Key specs: `Mod` (Ctrl or ⌘ — either is accepted, as in the original), `Ctrl
 (`Backquote`, `IntlBackslash`, `KeyK`, `Digit1`). `inEditable` (true/false/`(e) → boolean`, default:
 combinations with Ctrl/⌘/Alt and function keys) decides whether a shortcut fires while typing in
 a field. `scope: 'window'` fires only while a window of the contributing module (or `app`) is active.
+
+A modal dialog has the keyboard to itself. While a question over the whole page or All apps
+(`[aria-modal="true"]` outside a window) is open, every shortcut pauses — the key does nothing in the
+browser either; only `search` still runs from All apps and takes their place. Esc closes the dialog as
+usual. A question inside one window pauses the `scope: 'window'` shortcuts while it has the focus; other
+windows stay within reach, and coming back puts the focus into the question again.
+
 `list()` returns `[{ id, keys (first spec), combos, display, label, scope, module }]` — `display` is
 ready to show (the `hint`, else every combination through `i18n.keys()`).
 
@@ -237,11 +244,14 @@ shell: `dock-small`, `dock-large`, `dock-magnify`, `dock-dragging`, `icons-hidde
   `parseHash` also drops paths that cannot be pages of the site: a scheme-like first segment
   (`#/blob:…`, `#/data:…`) and dot segments (`#/../../etc/passwd`, also `%2e`) — before, they opened
   the default page app with "Page unavailable" and a 404 request.
+  `hashOf()` writes a `%` as `%25` where the one decoding in `parseHash` would lead to another path
+  (`#/search?q=R%2526D` for `/search?q=R%26D`); other paths stay as they are (`#/%C3%9Cbung.html`).
 - **Deep links to a window's own location** (`#app=<id>&path=/…`): new. Written and read only for apps with
   `linkPaths: true`; the path is checked twice — by `parseHash` (the `#/…` rules) and by the app's kind
   (`wm.acceptUrl(app, path, 'link')`); a refused path opens the app at its start page. Unknown parameters
   after `app=<id>` are ignored, so later formats degrade to opening the app. A link for a web window the
-  session has just restored wins over the restored location (its frame is still loading: untouched).
+  session has just restored wins over the restored location (its frame is still loading: untouched), as
+  a `#/<path>` link does for a restored page window (p04, `reopen`).
 - **Legal entries on phones**: the original dropped imprint/privacy from the brand sheet because its
   folded Pages menu listed them. The port only drops the `site.legal` entries a site menu already
   offers, so they stay reachable when the site menus do not include them.
@@ -255,7 +265,9 @@ shell: `dock-small`, `dock-large`, `dock-magnify`, `dock-dragging`, `icons-hidde
   any other listener (menus, context menu, the search's "/"); the power button keeps its default
   Enter/Space/Tab behaviour. Back after a `shutdownUrl` can restore the page from the back/forward
   cache still dark and guarded: a persisted `pageshow` while off reloads it with the boot screen
-  (`initPower()`).
+  (`initPower()`). When a window makes the browser ask before the page goes (`beforeunload`: the editor,
+  while text is stored nowhere) and the user stays, the screen, the guard and `inert` go again about a
+  second after the answer and `isOff()` is false (`leave()`) — also from the off screen's power button.
   Restart and shut down save the session first. The brand menu's "Restart …" and "Shut down …" ask
   first with a sheet (`dialog.confirm`, Cancel / Restart or Shut down; new — the original acted at
   once although the labels end in an ellipsis); `power.restart()` / `power.shutdown()` themselves act
@@ -277,7 +289,8 @@ shell: `dock-small`, `dock-large`, `dock-magnify`, `dock-dragging`, `icons-hidde
   first, so the browser's own Tab continues after the menu bar — not past the menu at the end of
   `<body>`.
 - **Forced colours** (Windows High Contrast): menus get a frame, the focused item the system's
-  `Highlight`; the selected desktop icon too (and no longer every tile with the forced outline).
+  `Highlight`; the selected desktop icon too (and no longer every tile with the forced outline);
+  the dot of a running app in the Dock is filled with `CanvasText`.
 - **Light wallpapers**: `html[data-wp-tone=light]` (panels, `wallpaper.js`) puts a darker layer over
   `--menubar-bg` and a backplate under the white icon labels; the icons' focus ring has a dark halo.
 - **Notification close button**: a 44 px hit area around the drawn 20 px circle on touch screens and

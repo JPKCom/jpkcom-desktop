@@ -15,6 +15,7 @@ export default {
 	kept: 'Du bleibst angemeldet, bis du logout tippst.',
 	keepFail: 'Konnte nicht gespeichert werden — beim nächsten Besuch wieder login.',
 	loggedOut: 'Abgemeldet. Die privaten Lesezeichen sind ausgeblendet.',
+	loggedOutKept: 'Abgemeldet. Die auf diesem Gerät gespeicherte Anmeldung ist gelöscht.',
 	notLoggedIn: 'logout: nicht angemeldet',
 	cmdLogin: 'private Lesezeichen entsperren',
 	cmdLogout: 'private Lesezeichen wieder ausblenden',

@@ -379,6 +379,11 @@
 		&.is-done {
 			opacity: 0;
 			pointer-events: none;
+
+			/* Invisible is not idle: a running animation keeps the browser drawing frames */
+			&::after {
+				animation: none;
+			}
 		}
 	}
 

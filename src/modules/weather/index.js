@@ -76,6 +76,20 @@ function placeOf(p = prefs()) {
 
 const keyOf = (prov, place) => `${prov.id}:${place.lat},${place.lon}`;
 
+/* Without the location consent nothing stored tells the position: the coordinates go from the
+   settings (the default place comes back), and with them a result that is not for one of the site's places */
+function forgetPosition() {
+	const raw = Desk.store.getJson(PREFS, checkPrefs, null);
+	if (raw && (raw.lat !== undefined || raw.place === 'here')) {
+		Desk.store.setJson(PREFS, { place: raw.place === 'here' ? cfg.defaultPlace : raw.place });
+	}
+	if (data && !cfg.places.some(x => data.key.endsWith(`:${x.lat},${x.lon}`))) {
+		data = null;
+		Desk.store.remove(DATA);
+		state = 'idle';
+	}
+}
+
 /** The last result for the chosen place, unless it is too old to show */
 function current() {
 	const place = placeOf();
@@ -137,15 +151,21 @@ async function refresh(force = false) {
 	busy = true;
 	state = 'loading';
 	render();
+	const key = keyOf(prov, place);
+	/* Another place since the request went out (chosen here or in another tab, location consent withdrawn) */
+	const moved = () => {
+		const now = placeOf();
+		return !now || !provider() || keyOf(provider(), now) !== key;
+	};
 	try {
 		const now = Date.now();
 		/* Bound to the service: no consent, no request — whatever the provider does */
 		const getJson = (url, opts = {}) => Desk.net.getJson(url, { timeout: 8000, ...opts, service: 'weather' });
 		const raw = await prov.load({ lat: place.lat, lon: place.lon, tz: place.tz, now }, { getJson });
-		const next = cleanData({ ...raw, key: keyOf(prov, place), at: Date.now() });
+		const next = cleanData({ ...raw, key, at: Date.now() });
 		if (!next) throw new Error('weather: no data');
-		/* Switched off in the meantime: nothing is kept */
-		if (on()) {
+		/* Switched off or moved in the meantime: nothing is kept */
+		if (on() && !moved()) {
 			data = next;
 			Desk.store.setJson(DATA, data);
 		}
@@ -155,6 +175,10 @@ async function refresh(force = false) {
 		state = 'error';
 	} finally {
 		busy = false;
+		if (moved()) {
+			state = 'idle';
+			again = true;
+		}
 		render();
 		if (again) {
 			again = false;
@@ -303,6 +327,11 @@ function locate() {
 	redrawSettings();
 	navigator.geolocation.getCurrentPosition(pos => {
 		locating = false;
+		/* The consent was withdrawn while the browser was looking: the position is not kept */
+		if (!consent().granted('geolocation')) {
+			redrawSettings();
+			return;
+		}
 		savePrefs({ place: 'here', lat: round2(pos.coords.latitude), lon: round2(pos.coords.longitude) });
 		render();
 		refresh(true);
@@ -419,6 +448,7 @@ export default {
 		cfg = desk.modules.config('weather') ?? cfg;
 		providerId = cfg.provider;
 		data = readData();
+		if (!desk.consent.granted('geolocation')) forgetPosition();
 		const reg = desk.consent.get('weather');
 		if (provider() && (!reg || reg.hosts.join() !== provider().hosts.join())) registerConsent();
 		desk.provide('weather', Object.freeze({
@@ -453,10 +483,8 @@ export default {
 			}
 			/* Location withdrawn: the coordinates go, the default place comes back */
 			if ((id === 'geolocation' || id === null) && !desk.consent.granted('geolocation')) {
-				const raw = desk.store.getJson(PREFS, checkPrefs, null);
-				if (raw && (raw.lat !== undefined || raw.place === 'here')) {
-					desk.store.setJson(PREFS, { place: raw.place === 'here' ? cfg.defaultPlace : raw.place });
-				}
+				forgetPosition();
+				if (started) refresh();
 			}
 			render();
 			redrawSettings();

@@ -22,6 +22,7 @@ Contents
 11. [Offline use and installation (PWA)](#11-offline-use-and-installation-pwa)
 12. [Checking a deployment](#12-checking-a-deployment)
 13. [Troubleshooting](#13-troubleshooting)
+14. [Updating to a new version](#14-updating-to-a-new-version)
 
 ---
 
@@ -502,8 +503,19 @@ Some mobile browsers take the home-screen icon not from the manifest but from
   The same check repairs the copy: when files of it are gone — another service worker of your site (an
   old one, or one in another folder) deleted every cache it did not know — it fetches the complete copy
   again; when your server still has the same code, the missing files simply join it and nothing is
-  announced. An installation that could not reach every file (a flaky connection) is completed the same
-  way at the next start.
+  announced. A first installation that could not reach every file (a flaky connection) is completed the
+  same way at the next start.
+  The copy of `index.html` keeps the headers it came with. The check compares its policy headers
+  ([§5](#5-security-headers)) as well: when you change only the policy on the server, a returning visitor's
+  next start fetches it in the background and the start after that runs under it — without a "reload"
+  offer, because no file changed.
+  An answer that is another page instead of the file — a script or stylesheet that arrives as HTML, a
+  redirect to a login page — does not get into the copy: the visitor keeps the desktop as it was. A redirect
+  of the folder address to `index.html` is fine. A page your server sends **at the address of `index.html`
+  itself** with status `200`, without a redirect, counts as your new `index.html`: with
+  `fastStart: false` it is what the visitor sees offline until the next visit online, with fast start it is
+  offered as a new version when the other files still arrive as usual. So send a maintenance page with
+  status `503`, which is never kept.
 - *Network first* (`offline.fastStart: false`, and always for data files and Reader pages). Online you get
   the deployed files; offline — or when the network takes longer than `offline.timeoutMs` (default 4000 ms)
   while a copy exists — the last good copy answers. A late network answer still refreshes the copy.
@@ -531,6 +543,13 @@ Some mobile browsers take the home-screen icon not from the manifest but from
   Any other change of either file — a comment, `offline.timeoutMs`, `offline.legacyCaches` — also
   installs a new worker, which refreshes the existing copy in place; when that changed files an open
   desktop runs, the desktop offers "reload" as well.
+  A new copy replaces the old one only as a whole: when the connection drops or the server answers with
+  errors (5xx, `408`, `429`) for a code file meanwhile, the new worker is not installed, the visitor keeps
+  the old copy — offline too — and the browser tries again at a later visit. Missing files (`404`) and data
+  files such as a feed do not hold an update back; a code file that answers with a server error all the
+  time does, so watch your server's log after a deployment.
+  Without a `site/config.js` on the server (`404`) the worker uses the defaults, like the page. If you add
+  the file later, visitors' workers read it from the next release of `sw.js` on.
 - *Switching it off:* set `pwa: { enabled: false }`. The desktop stops registering the worker, and a
   worker that visitors still have from before deletes its caches and unregisters itself on their next
   visit. Visitors can also remove the offline copies themselves: Settings → Reset → "Offline copies".
@@ -606,9 +625,10 @@ icons; *Application → Service workers* the worker and its scope; *Application 
 
 | Symptom | Cause and fix |
 |---|---|
-| Blank desktop, console: "Failed to load module script … MIME type" | `.js` served as `text/plain` or `application/octet-stream`: set the MIME types of [§7](#7-mime-types) |
+| "The desktop could not start", console: "Failed to load module script … MIME type" | `.js` served as `text/plain` or `application/octet-stream`: set the MIME types of [§7](#7-mime-types) |
+| "The desktop could not start" with a reload button | a file the start needs did not load, or a script of the start failed: the console names it. Once after a deployment or on a bad connection a reload is enough; every time → the row above, or a file missing on the server ([§2](#2-what-to-upload)) |
 | Blank desktop at `/desktop`, works at `/desktop/` | the server does not redirect to the trailing slash ([§3](#3-at-the-web-root-or-in-a-sub-folder)) |
-| Console: "Refused to connect to https://api…" | the service is on in `site/config.js` but its host is missing in `connect-src` ([§6](#6-online-services-opening-the-policy-step-by-step)) |
+| Console: "Refused to connect to https://api…" | the service is on in `site/config.js` but its host is missing in `connect-src` ([§6](#6-online-services-opening-the-policy-step-by-step)); after a change of the policy a returning visitor gets it with the second start ([§11](#11-offline-use-and-installation-pwa)) |
 | "My location" does nothing | `Permissions-Policy` still says `geolocation=()`, or the page is not on HTTPS |
 | A same-origin page will not open in a window | that page is sent with `X-Frame-Options: DENY` or `frame-ancestors 'none'` |
 | Pagefind search fails with a WebAssembly error (sometimes, e.g. only on slow connections) | add `'wasm-unsafe-eval'` to `script-src` of the desktop's policy — Pagefind falls back to the page when its worker fails or starts too slowly ("falling back to main thread") — and of the policy sent with `pagefind-worker.js` ([§6](#6-online-services-opening-the-policy-step-by-step)) |
@@ -618,3 +638,30 @@ icons; *Application → Service workers* the worker and its scope; *Application 
 | nginx: headers missing on some files | an `add_header` inside a `location` hides the server-level ones ([§10](#nginx-nginxconf)) |
 | "A new version is ready" after changing a data file | the file is outside the data folders: keep run-time data under `site/data/` (or `site/content/`); a file inside a module's folder, `site/apps.js`, `site/theme.css` or a wallpaper is code and is announced as a new version on purpose |
 | "A new version is ready" after every rebuild of the search index | the Pagefind bundle lies in `site/`: move it outside `site/` (e.g. `pagefind/`) |
+
+## 14. Updating to a new version
+
+All files of the project belong to one version. Update them together, in your working copy, and upload
+the result as a whole; replacing `src/` alone leaves an old service worker and missing texts behind.
+
+| Files | What to do |
+|---|---|
+| `src/`, `assets/`, `sw.js`, `tools/`, `tests/`, `docs/`, `package.json`, `package-lock.json`, `LICENSE`, `CREDITS.md` | replace; put your own icons back into `assets/icons/` |
+| `locales/` | replace the languages that ship with the project, keep the folders of your own languages |
+| `index.html`, `manifest.webmanifest` | compare: take the new version and put your title, description, names and colours back in |
+| `site/` | keep yours. New options are described in the new `site/config.js`; all of them are optional. `site/theme.css` must exist (an empty file is fine) |
+
+Then
+
+1. read the upgrade notes of every version in between in [`CHANGELOG.md`](../CHANGELOG.md);
+2. `npm ci` (through `sfw`, see [CONTRIBUTING.md](../CONTRIBUTING.md#supply-chain)) and `npm run icons` —
+   `src/icons/tabler.js` is generated and holds only the icons in use, so the one from the project does not
+   know the icons of your `site/`;
+3. `npm run preload`, `npm run i18n:check` (it lists new texts missing in your own languages) and
+   `npm run validate`;
+4. try it with `npm run serve`, then upload everything of [§2](#2-what-to-upload).
+
+Visitors who have been there before get the new version as described in
+[§11](#11-offline-use-and-installation-pwa): the desktop offers a reload when it is ready. A site that
+keeps the project in Git can merge the new tag instead of copying; the table then tells which side wins
+in a conflict.

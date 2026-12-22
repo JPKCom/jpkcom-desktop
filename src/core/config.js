@@ -208,7 +208,9 @@ export const DEFAULTS = {
 	/* doh: null | { url: 'https://…/resolve' (JSON API, Accept: application/dns-json), name: 'dns.google' } */
 	terminal: { user: 'guest', doh: null, eggs: true, historySize: 100, manUrl: null },
 	trash: { days: 30, max: 200 },
-	backup: { format: 'jpkcom-desktop-backup', filePrefix: 'jpkcom-desktop', maxBytes: 5242880 },
+	/* maxBytes: browsers keep up to 5 Mi characters per origin, a character takes up to 3 bytes in the
+	   file (UTF-8) — 15 MiB, plus room for the frame of the document */
+	backup: { format: 'jpkcom-desktop-backup', filePrefix: 'jpkcom-desktop', maxBytes: 16777216 },
 	vault: { salt: '', iterations: 600000, dir: 'site/vault/', collection: 'bookmarks', maxBytes: 1048576 },
 	pwa: { enabled: true },
 	offline: { maxPages: 80, timeoutMs: 4000, fastStart: true, legacyCaches: [] }
@@ -313,6 +315,15 @@ export function validateConfig(cfg, warn = () => {}) {
 	   no scheme, no '//host', no '..', ends with '/' */
 	const relDir = v => typeof v === 'string' && /^(?![a-z][a-z0-9+.-]*:)(?!\/\/)(?!.*\.\.)[^\s?#\\]*\/$/i.test(v);
 
+	/* First the shape: a section that is no plain object (null, false, a text) becomes its default as a whole —
+	   the core and the modules read into their sections without looking twice */
+	const sections = Object.keys(DEFAULTS).filter(key => isPlainObject(DEFAULTS[key]));
+	for (const path of [...sections, 'theme.windowControls', 'wm.iframe', 'about.copyright']) {
+		if (isPlainObject(get(cfg, path))) continue;
+		warn(`config.${path} is invalid (${JSON.stringify(get(cfg, path))}), it must be an object { … } — using the defaults`);
+		set(cfg, path, clone(get(DEFAULTS, path)));
+	}
+
 	fix('namespace', v => typeof v === 'string' && ID.test(v) && v.length <= 24);
 	fix('debug', bool);
 	fix('credit', bool);
@@ -359,7 +370,6 @@ export function validateConfig(cfg, warn = () => {}) {
 		return ok;
 	});
 	/* Replacing the desktop's glyphs: the shape here, whether key and target exist at boot (src/core/icons.js) */
-	fix('iconReplace', isPlainObject);
 	cfg.iconReplace = cleanIconReplace(cfg.iconReplace, warn);
 
 	fix('wallpaper.default', v => isPlainObject(v) && (
@@ -384,6 +394,8 @@ export function validateConfig(cfg, warn = () => {}) {
 	fix('wm.minSize', pair);
 	fix('wm.defaultSize', pair);
 	fix('session.maxWindows', posInt);
+	fix('boot.enabled', bool);
+	fix('boot.ms', v => Number.isFinite(v) && v >= 0);
 	fix('dock.size', v => ['small', 'medium', 'large'].includes(v));
 
 	for (const k of ['modules', 'apps']) {
@@ -395,7 +407,6 @@ export function validateConfig(cfg, warn = () => {}) {
 			return ok;
 		});
 	}
-	fix('services', isPlainObject);
 	for (const [k, v] of Object.entries(cfg.services)) {
 		/* null removes a default entry (the service is then not offered, as with false) */
 		if (v === null) delete cfg.services[k];
@@ -409,13 +420,15 @@ export function validateConfig(cfg, warn = () => {}) {
 	fix('vault.dir', relDir);
 	fix('vault.collection', v => typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(v));
 	fix('vault.maxBytes', v => Number.isInteger(v) && v > 0);
-	fix('offline', isPlainObject);
 	cfg.offline.legacyCaches = cleanLegacyCaches(cfg.offline.legacyCaches, warn);
 	fix('trash.days', v => Number.isFinite(v) && v > 0);
 	fix('trash.max', v => Number.isInteger(v) && v > 0);
 	fix('backup.format', str);
 	fix('backup.filePrefix', v => typeof v === 'string' && /^[\w.-]{1,60}$/.test(v));
 	fix('backup.maxBytes', v => Number.isInteger(v) && v > 0);
+	if (cfg.backup.maxBytes < DEFAULTS.backup.maxBytes) {
+		warn(`config.backup.maxBytes ${cfg.backup.maxBytes} is less than a full desktop can write (${DEFAULTS.backup.maxBytes}) — a large backup cannot be restored here`);
+	}
 	fix('terminal.doh', v => v === null || (isPlainObject(v) && typeof v.url === 'string' && /^https:\/\/[^/\s]+\/\S*$/.test(v.url)
 		&& (v.name === undefined || str(v.name))));
 	return cfg;

@@ -84,6 +84,20 @@
 		}
 	}
 
+	/* Forced colours drop the ground of the chosen filter */
+	@media (forced-colors: active) {
+
+		.todo-filter[aria-pressed="true"] {
+			forced-color-adjust: none;
+			background: Highlight;
+			color: HighlightText;
+
+			.todo-count {
+				color: HighlightText;
+			}
+		}
+	}
+
 	.todo-count {
 		color: var(--text-3);
 		font-size: 11px;

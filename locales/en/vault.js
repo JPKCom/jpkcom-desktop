@@ -18,6 +18,7 @@ export default {
 	kept: 'You stay logged in until you type logout.',
 	keepFail: 'Could not be stored — login again on your next visit.',
 	loggedOut: 'Logged out. The private bookmarks are hidden.',
+	loggedOutKept: 'Logged out. The login kept on this device is forgotten.',
 	notLoggedIn: 'logout: not logged in',
 	cmdLogin: 'unlock the private bookmarks',
 	cmdLogout: 'hide the private bookmarks again',

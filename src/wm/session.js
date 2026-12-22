@@ -8,6 +8,8 @@
      { v: 1, active: appId | null,
        wins: [{ id, rect: { x, y, w, h }, layout, min, url, state }] }   bottom → top (wm.stack())
 
+   rect is the wanted geometry (win.rect), whatever the browser window can show of it now.
+
    url is the window's same-origin location (wm.locationOf), state what its
    kind serializes (wm.serialize — the Reader's history and scroll position,
    an app's view). Transient apps (dropped files: blob URLs) are never stored.
@@ -212,7 +214,6 @@ export function initSession() {
 		let opened = 0;
 		restoring = true;
 		try {
-			const a = wm.area();
 			for (const w of session.list) {
 				const opts = { restore: true };
 				if (w.url) opts.url = w.url;
@@ -225,10 +226,8 @@ export function initSession() {
 				}
 				if (!win) continue;
 				opened++;
-				if (w.rect) {
-					const size = w.app.fixed ? win.rect : w.rect;
-					wm.rect(win, { x: w.rect.x, y: w.rect.y, w: Math.min(size.w, a.w), h: Math.min(size.h, a.h) });
-				}
+				/* As stored, also in a smaller browser window: only what is shown is limited (wm.rectOf()) */
+				if (w.rect) wm.rect(win, w.rect);
 				wm.setLayout(win, w.layout, { quiet: true });
 				/* Not active while it goes: minimize() would otherwise raise the
 				   topmost visible window above it (focusTop) and change the order */

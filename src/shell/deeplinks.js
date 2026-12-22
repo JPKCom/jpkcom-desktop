@@ -73,18 +73,32 @@ let current = null;    // the state of the entry we are on
 const base = () => location.pathname + location.search;
 const wm = () => service('wm');
 
+/* '#/<path>': the shortest form from which one decoding (parseHash) gives that very path back — the
+   path as it is; with the '%' of ASCII escapes as '%25' ('%26', '%23', '%3F', '%2F', '%25' would turn
+   into something else, letters like '%C3%A4' stay readable); with every '%' as '%25' */
+function pathHash(path) {
+	for (const hash of [`#${path}`, `#${path.replace(/%(?=[0-7])/g, '%25')}`]) {
+		try {
+			const url = new URL(parseHash(hash)?.path ?? '', 'https://site.invalid');
+			if (url.pathname + url.search + url.hash === path) return hash;
+		} catch { /* not a URL once it is decoded */ }
+	}
+	return `#${path.replaceAll('%', '%25')}`;
+}
+
 /**
  * The hash for a window (pure, exported for tests): '' | '#/<path>' | '#app=<id>&path=<path>' | '#app=<id>'
  *   { id, kind, transient, path (wm.locationOf), routedApp (router.route(path).app), startPath (of the start
  *     page, + query), accepted (wm.acceptUrl(app, path, 'link')) }
  * A page window: its page; another window: the path when it leads back to this very app, else
- * '&path=' when the app's kind accepts it from a link and it is not the start page ('%' as '%25',
- * so one decoding gives the exact path), else the app.
+ * '&path=' when the app's kind accepts it from a link and it is not the start page, else the app.
+ * '%' is written as '%25' where it is needed (pathHash) and always after '&path=': one decoding
+ * gives the exact path.
  */
 export function hashOf({ id, kind, transient = false, path = null, routedApp = null, startPath = null, accepted = null }) {
 	if (transient) return '';
 	if (path) {
-		if (kind === 'page' || routedApp === id) return `#${path}`;
+		if (kind === 'page' || routedApp === id) return pathHash(path);
 		if (accepted && path !== startPath) return `#app=${encodeURIComponent(id)}&path=${path.replaceAll('%', '%25')}`;
 	}
 	return `#app=${encodeURIComponent(id)}`;

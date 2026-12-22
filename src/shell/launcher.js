@@ -210,6 +210,8 @@ export function close(returnFocus = false) {
 	el = null;
 	grid = null;
 	setExpanded(false);
+	/* Fading out it is no dialog any more: the shortcuts work again at once */
+	node.removeAttribute('aria-modal');
 	node.classList.remove('is-open');
 	if (reduceMotion()) node.remove();
 	else setTimeout(() => node.remove(), config.ui.animMs);

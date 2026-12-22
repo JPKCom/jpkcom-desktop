@@ -9,7 +9,7 @@
 
 import Desk from '../../core/api.js';
 import { h } from '../../core/dom.js';
-import { createHistory, pushEntry, moveEntry, canBack, canForward, pickAlternate, readText } from './util.js';
+import { createHistory, pushEntry, moveEntry, canBack, canForward, pickAlternate, readText, openDetails } from './util.js';
 import { extract } from './extract.js';
 import { shared, resolve, root, sameOrigin, appHref } from './index.js';
 
@@ -20,6 +20,8 @@ let uid = 0;
 
 const t = (key, params) => Desk.t(key, params);
 const noHash = href => href.replace(/#.*$/, '');
+/* The desktop itself and reserved folders are no pages (router.pageAllowed) */
+const allowed = url => !sameOrigin(url) || Desk.router.pageAllowed(url.pathname);
 
 /* ---------- Fetching ---------- */
 
@@ -78,14 +80,18 @@ async function load(win, href, mode = 'push') {
 	if (mode === 'reload') shared.cache.delete(target.href);
 	updateNav(win);
 
+	const first = !r.url;   // nothing shown yet: the focus stays where the window manager put it
 	const token = ++r.token;
 	r.loader.classList.remove('is-done');
 
 	let page;
 	try {
 		if (!sameOrigin(target)) throw new Error('only pages of this site open in the Reader');
+		if (!allowed(target)) throw new Error('the desktop and reserved folders never open as a page');
 		const hit = await fetchPage(target.href);
 		if (token !== r.token || r.closed) return;
+		/* Where a redirect ended counts as well */
+		if (!allowed(resolve(hit.url, target))) throw new Error(`redirected to ${hit.url}, which never opens as a page`);
 		page = extract(hit.html, hit.url, { rules: shared.rules, separator: shared.separator, prefix: r.prefix, origin: location.origin, resolve, styles: shared.styles });
 		r.url = hit.url;
 		r.hist.list[r.hist.idx].url = hit.url;
@@ -113,9 +119,17 @@ async function load(win, href, mode = 'push') {
 	r.loader.classList.add('is-done');
 
 	const anchor = hash && document.getElementById(r.prefix + safeDecode(hash.slice(1)));
-	if (anchor && r.scroller.contains(anchor)) scrollToEl(win, anchor, false);
+	const found = !!anchor && r.scroller.contains(anchor);
+	if (found) {
+		openDetails(anchor, r.scroller);
+		scrollToEl(win, anchor, false);
+	}
 	else r.scroller.scrollTop = mode === 'push' ? 0 : r.hist.list[r.hist.idx]?.scroll ?? 0;
-	if (mode === 'push' && r.hist.list.length > 1) r.scroller.focus({ preventScroll: true });
+	/* Only from this window: the visitor may have gone elsewhere while the page was loading */
+	if (holdsFocus(win)) {
+		if (found) focusTarget(anchor);
+		else if (mode === 'push' && !first) r.scroller.focus({ preventScroll: true });
+	}
 	win.changed('location');
 }
 
@@ -154,11 +168,36 @@ function scrollToEl(win, el, smooth) {
 
 function scrollToId(win, id) {
 	const el = document.getElementById(id);
-	if (el && R(win).scroller.contains(el)) scrollToEl(win, el, true);
+	if (!el || !R(win).scroller.contains(el)) return;
+	openDetails(el, R(win).scroller);
+	scrollToEl(win, el, true);
+	focusTarget(el);
 }
 
-/* Links: in-page anchors scroll, same-origin pages load here, apps open their
-   window, files and other origins open a new tab (Desk.openUrl) */
+/* The focus is in this window, or nowhere */
+function holdsFocus(win) {
+	const el = document.activeElement;
+	return !el || el === document.body || win.el.contains(el);
+}
+
+/* The target of an in-page link gets the focus, so Tab and a screen reader go on from there, as with
+   a link in the browser. One that is no control takes a tabindex for as long as it has the focus */
+function focusTarget(el) {
+	el.focus({ preventScroll: true });
+	if (document.activeElement === el) return;
+	el.setAttribute('tabindex', '-1');
+	el.focus({ preventScroll: true });
+	if (document.activeElement !== el) return el.removeAttribute('tabindex');   // not shown: it cannot have the focus
+	const left = () => {
+		if (document.activeElement === el) return;   // the browser window lost the focus, not the target
+		el.removeEventListener('blur', left);
+		el.removeAttribute('tabindex');
+	};
+	el.addEventListener('blur', left);
+}
+
+/* Links: in-page anchors scroll and take the focus, same-origin pages load here, apps open
+   their window; files, other origins and the desktop itself open a new tab (Desk.openUrl) */
 function onClick(win, e) {
 	const a = e.target.closest?.('a[href]');
 	if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -184,7 +223,7 @@ function onClick(win, e) {
 		}
 	}
 	const route = Desk.router.route(url);
-	if (route.page) load(win, url.href);
+	if (route.page && allowed(url)) load(win, url.href);
 	else Desk.openUrl(url.href);
 }
 
@@ -229,9 +268,10 @@ export default {
 		r.scroller.addEventListener('click', e => onClick(win, e));
 
 		/* After restore() (it runs right after mount): a restored window returns to
-		   its scroll position, as back/forward does */
+		   its scroll position, as back/forward does. A link that came with it (reopen())
+		   is loading already and stays */
 		queueMicrotask(() => {
-			if (r.closed) return;
+			if (r.closed || r.hist.idx >= 0) return;
 			const start = resolve(r.start, root());
 			if (r.scroll > 0 && start) {
 				pushEntry(r.hist, noHash(start.href), r.scroll);
@@ -256,8 +296,19 @@ export default {
 		return { scroll: Math.round(scroll || 0) };
 	},
 
+	/* Before the first load (a link opens a window the session has just restored) the link wins;
+	   the page the window came with stays one step back. A link to that very page — every reload
+	   has it in the address bar — leaves the first load alone, with its scroll position */
 	reopen(win, opts) {
-		if (typeof opts?.url === 'string' && opts.url) load(win, opts.url);
+		if (typeof opts?.url !== 'string' || !opts.url) return;
+		const r = R(win);
+		const start = r.hist.idx < 0 ? resolve(r.start, root()) : null;
+		const url = resolve(opts.url, root());
+		if (start && url) {
+			if (url.href === start.href) return;
+			if (noHash(url.href) !== noHash(start.href)) pushEntry(r.hist, noHash(start.href), r.scroll);
+		}
+		load(win, opts.url);
 	},
 
 	/* Language switch: the page's alternate in the new language; else, while the
@@ -265,7 +316,8 @@ export default {
 	relabel(win) {
 		const r = R(win);
 		relabelButtons(win);
-		const alt = pickAlternate(r.alternates, Desk.lang());
+		const alternate = pickAlternate(r.alternates, Desk.lang());
+		const alt = alternate && allowed(resolve(alternate, root())) ? alternate : null;
 		const next = appHref(win.app);
 		const prevStart = r.startHref;
 		r.startHref = next;

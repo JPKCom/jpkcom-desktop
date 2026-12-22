@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as history from '../src/apps/calc/history.js';
-import { compute, canonical, formatNum, formatExpr, cleanCalc, createCalc, isOp, keepLast, HISTORY, MAX_DIGITS } from '../src/apps/calc/engine.js';
+import { compute, canonical, resultOf, formatNum, formatExpr, cleanCalc, createCalc, isOp, keepLast, HISTORY, MAX_DIGITS } from '../src/apps/calc/engine.js';
 
 /* Presses a sequence of keys: '12+3*4=' (digits, operators, '='); words for the rest */
 function run(keys, calc = createCalc()) {
@@ -32,6 +32,51 @@ test('canonical: 12 significant digits, exponent form at the extremes', () => {
 	assert.equal(canonical(123456789012345678), '1.23456789e+17');
 	assert.equal(canonical(1e-12), '1e-12');
 	assert.equal(canonical(2.5e20), '2.5e+20');
+});
+
+test('whole numbers a double holds exactly are never rounded; long decimals keep 15 digits', () => {
+	assert.equal(run('1000000000001+1=').view.value, '1000000000002');
+	assert.equal(run('1234567890123+1=').view.value, '1234567890124');
+	assert.equal(run('123456789012345+1=').view.value, '123456789012346');
+	assert.deepEqual(run('12345678*1234567=').last, { result: { e: '12345678 * 1234567', r: 15241566651426 } });
+	assert.equal(run('999999999999999+1=').view.value, '1000000000000000');
+	assert.equal(canonical(Number.MAX_SAFE_INTEGER), '9007199254740991');
+	assert.equal(canonical(-Number.MAX_SAFE_INTEGER), '-9007199254740991');
+	/* beyond, a double skips whole numbers: exponent form */
+	assert.equal(canonical(Number.MAX_SAFE_INTEGER + 1), '9.00719925e+15');
+	assert.equal(canonical(1000000000001.5), '1000000000001.5');
+	assert.equal(run(['1', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', 'dec', '1', '+', '0', 'dec', '2', '=']).view.value, '100000000000.3');
+	/* binary noise still goes */
+	assert.equal(canonical(4.35 * 100), '435');
+	assert.equal(canonical(1.1 ** 3), '1.331');
+});
+
+test('from 1e15 on a result is written in full only when every step was a whole number held exactly', () => {
+	const decimal = (a, b) => run([...a, '*', ...b].map(k => (k === '.' ? 'dec' : k)).concat('=')).view.value;
+	assert.equal(decimal('100000000000000', '65.6'), '6.56e+15');
+	assert.equal(decimal('7392570196560', '589.33'), '4.35666339e+15');
+	assert.equal(decimal('709910021373993', '6.73'), '4.77769444e+15');
+	assert.equal(run('900719925474099*10=').view.value, '9007199254740990');
+	assert.equal(run('999999999999999*8+7=').view.value, '7999999999999999');
+	/* a quotient between: 999999999999998 / 3 * 20 = 6666666666666653.33… */
+	assert.equal(run('999999999999998/3*20=').view.value, '6.66666667e+15');
+	/* a number shown rounded stays one */
+	const { calc } = run(['1', ...'00000000000000', '*', '6', '5', 'dec', '6', '=']);
+	assert.equal(run('+1=', calc).view.value, '6.56e+15');
+});
+
+test('history: a stored result is written as the display showed it', () => {
+	assert.equal(resultOf({ e: '100000000000000 * 65.6', r: 6560000000000000 }), '6.56e+15');
+	assert.equal(resultOf({ e: '900719925474099 * 10', r: 9007199254740990 }), '9007199254740990');
+	assert.equal(resultOf({ e: '999999999999999 * 9', r: 9000000000000000 }), '9e+15', 'stored rounded: no exact number');
+	assert.equal(resultOf({ e: '12345678 * 1234567', r: 15241566651426 }), '15241566651426');
+	assert.equal(resultOf({ e: '0.1 + 0.2', r: 0.3 }), '0.3');
+	assert.equal(resultOf({ e: '+ + .', r: 5 }), '5');
+	const calc = createCalc();
+	calc.load('6.56e+15');
+	assert.equal(calc.view().value, '6.56e+15');
+	calc.load(9007199254740990);
+	assert.equal(calc.view().value, '9007199254740990');
 });
 
 test('formatNum / formatExpr: separators per language, typographic minus, typed separator kept', () => {

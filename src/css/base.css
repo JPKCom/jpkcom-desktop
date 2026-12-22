@@ -77,6 +77,38 @@
 		background: var(--boot-bg);
 	}
 
+	/* The desktop could not start, or nothing arrives any more (the second part of boot/theme.js):
+	   above the cover, and out of the way of what may still work below it */
+	.boot-notice {
+		position: fixed;
+		inset-block-start: 38%;
+		inset-inline: 0;
+		z-index: calc(var(--z-boot) + 1);
+		width: min(100% - 32px, 360px);
+		margin-inline: auto;
+		padding: 18px;
+		border-radius: var(--radius-sheet);
+		background: var(--glass-strong);
+		-webkit-backdrop-filter: var(--sheet-backdrop);
+		backdrop-filter: var(--sheet-backdrop);
+		box-shadow: var(--shadow-sheet);
+		color: var(--text);
+		text-align: center;
+
+		p {
+			margin: 0 0 6px;
+		}
+	}
+
+	.boot-notice-title {
+		font-size: 15px;
+		font-weight: 600;
+	}
+
+	.boot-notice .btn {
+		margin-block-start: 8px;
+	}
+
 	:focus-visible {
 		outline: 2px solid var(--focus);
 		outline-offset: 2px;

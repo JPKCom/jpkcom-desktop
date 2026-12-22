@@ -7,7 +7,8 @@
    module switched off) stay until they expire — they cannot be put back
    meanwhile. Other tabs of the desktop stay in sync ('store:change').
 
-   Service 'trash': add(type, title, data) → boolean, count(), list(),
+   Service 'trash': add(type, title, data) → boolean (false: not stored — the
+   caller keeps the item and says so), count(), list(),
    putBack(id), purge(id), empty(), askEmpty(). Event 'trash:change' { count }.
 
    The window's list is trash-window.js, loaded when it first opens; the
@@ -49,21 +50,27 @@ function changed() {
 }
 
 function save() {
-	if (!store.setJson(KEY, { items })) Desk.announce(t('core.storageFull'), { assertive: true });
+	const ok = store.setJson(KEY, { items });
+	if (!ok) Desk.announce(t('core.storageFull'), { assertive: true });
 	changed();
+	return ok;
 }
 
-/** Puts an item into the trash. type: declared by a module (descriptor trash: { type: { restore } }). */
+/** Puts an item into the trash. type: declared by a module (descriptor trash: { type: { restore } }).
+    false when it could not be stored (storage full or blocked): the bin does not hold it then, so
+    the caller must not delete it. */
 export function add(type, title, data) {
 	if (!storage.trashType(type)) {
 		console.warn(`[trash] unknown type '${type}' — declare it in the module descriptor (trash: { ${type}: { restore } })`);
 		return false;
 	}
 	if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-	items.push({ id: trashId(), type, title: String(title ?? '').slice(0, 120), data, deleted: Date.now() });
-	items = items.slice(-MAX);
-	save();
-	return true;
+	const before = items;
+	items = [...items, { id: trashId(), type, title: String(title ?? '').slice(0, 120), data, deleted: Date.now() }].slice(-MAX);
+	if (save()) return true;
+	items = before;
+	changed();
+	return false;
 }
 
 /** Hands an item back to its module; it leaves the trash when restore() does not answer false. */

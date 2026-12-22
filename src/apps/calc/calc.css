@@ -2,7 +2,9 @@
 
    Always dark: the root carries data-island="dark", so its tokens stay dark in
    the light theme. Key colours: --calc-num, --calc-fn (theme block), --calc-op,
-   --calc-bg (fixed surfaces). */
+   --calc-bg (fixed surfaces).
+   The root is a size container: in a low window (a phone on its side, 200 % zoom)
+   expression and result share one line and the keys take the rest of the height. */
 
 @layer apps {
 
@@ -13,6 +15,7 @@
 		height: 100%;
 		padding: 10px 12px 14px;
 		background: var(--calc-bg);
+		container: calc / size;
 	}
 
 	.calc-display {
@@ -40,9 +43,11 @@
 		font-variant-numeric: tabular-nums;
 	}
 
+	/* --calc-fit (window.js): below 1 for long numbers */
 	.calc-value {
+		--calc-size: 44px;
 		max-width: 100%;
-		font: 300 44px/1.1 var(--font);
+		font: 300 max(16px, var(--calc-size) * var(--calc-fit, 1))/1.1 var(--font);
 		white-space: nowrap;
 		font-variant-numeric: tabular-nums;
 		-webkit-user-select: text;
@@ -97,6 +102,49 @@
 			grid-column: span 2;
 			justify-items: start;
 			padding-inline-start: 24px;
+		}
+	}
+
+	@container calc (max-height: 280px) {
+
+		.calc-display {
+			flex: none;
+			flex-direction: row;
+			justify-content: space-between;
+			align-items: center;
+			gap: 12px;
+			min-height: 0;
+			padding-block-end: 6px;
+		}
+
+		.calc-expr {
+			flex: 0 1 auto;
+			min-width: 0;
+			font-size: 13px;
+		}
+
+		.calc-value {
+			--calc-size: 26px;
+			flex: none;
+		}
+
+		.calc-keys {
+			grid-auto-rows: minmax(0, 1fr);
+			gap: 4px;
+			flex: 1;
+			min-height: 0;
+		}
+
+		.calc-key {
+			font-size: 18px;
+
+			&.is-fn {
+				font-size: 15px;
+			}
+
+			&.is-op {
+				font-size: 20px;
+			}
 		}
 	}
 

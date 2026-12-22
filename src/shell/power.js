@@ -16,6 +16,10 @@
    default actions — Tab, Enter on the power button — still happen), and the
    shortcuts check isOff() themselves, since their listener comes first.
 
+   A window whose text is stored nowhere makes the browser ask before the page
+   goes ('beforeunload'). When the user stays, the desktop comes back as it was
+   (leave()): the text has to be within reach.
+
    Back after a shutdownUrl can bring this page back from the back/forward
    cache exactly as it was left: dark, without a power button, the key guard
    still on. A 'pageshow' that is persisted while off therefore reloads the
@@ -46,6 +50,30 @@ function halt() {
 	off = true;
 	addEventListener('keydown', guard, true);
 	addEventListener('keyup', guard, true);
+}
+
+/* The opposite of halt(): the desktop is in use again */
+function resume() {
+	off = false;
+	removeEventListener('keydown', guard, true);
+	removeEventListener('keyup', guard, true);
+}
+
+/* How long the page gets to go after the browser's question was answered with "Leave" */
+const LEAVE_MS = 1000;
+
+/* Leaves the page by go(). When a 'beforeunload' listener makes the browser ask first (this one is
+   the last and sees it) and the page is still there afterwards, stay() brings the desktop back.
+   "Stay" has no event: timers rest while the question is open, so the second one starts after it */
+function leave(go, stay) {
+	addEventListener('beforeunload', e => {
+		if (!e.defaultPrevented && !e.returnValue) return;
+		setTimeout(() => setTimeout(() => {
+			resume();
+			stay();
+		}, LEAVE_MS));
+	}, { once: true });
+	go();
 }
 
 /** Is the desktop going down (restart, shut down) or switched off? */
@@ -108,7 +136,7 @@ export function restart() {
 	} catch { /* nothing to save */ }
 	const { el } = screen({ bar: false });
 	fadeIn(el);
-	later(() => location.reload(), 500);
+	later(() => leave(() => location.reload(), () => el.remove()), 500);
 }
 
 function shutdownTarget() {
@@ -125,18 +153,28 @@ function shutdownTarget() {
 
 /* Everything on the page but the off screen is inert — the shell and every overlay
    (banners, drop zone, modules' popups), also ones added later; aria-modal alone
-   neither moves nor keeps the focus */
+   neither moves nor keeps the focus. Returns the way back */
 function isolate(el) {
-	const still = n => { if (n instanceof HTMLElement && n !== el && n.tagName !== 'SCRIPT') n.inert = true; };
+	const stilled = [];
+	const still = n => {
+		if (!(n instanceof HTMLElement) || n === el || n.tagName === 'SCRIPT' || n.inert) return;
+		n.inert = true;
+		stilled.push(n);
+	};
 	for (const n of document.body.children) still(n);
-	new MutationObserver(list => {
+	const seen = new MutationObserver(list => {
 		for (const m of list) for (const n of m.addedNodes) still(n);
-	}).observe(document.body, { childList: true });
+	});
+	seen.observe(document.body, { childList: true });
+	return () => {
+		seen.disconnect();
+		for (const n of stilled) n.inert = false;
+	};
 }
 
 /* The desktop is off: a dark screen with a power button; the rest of the page is inert */
 function offScreen(el) {
-	isolate(el);
+	const back = isolate(el);
 	el.classList.add('power-off');
 	el.removeAttribute('aria-hidden');
 	el.setAttribute('role', 'dialog');
@@ -146,7 +184,10 @@ function offScreen(el) {
 		type: 'button', class: 'power-on', 'aria-label': t('shell.powerOn'), title: t('shell.powerOn'),
 		onclick: () => {
 			store.sremove(BOOTED);
-			location.reload();
+			leave(() => location.reload(), () => {
+				back();
+				el.remove();
+			});
 		}
 	}, icon('ti-power'));
 	el.append(h('p', { class: 'power-text', text: t('shell.powerOff') }), btn);
@@ -164,7 +205,7 @@ export function shutdown() {
 	fadeIn(el);
 	const target = shutdownTarget();
 	later(() => {
-		if (target) location.href = target;
+		if (target) leave(() => { location.href = target; }, () => el.remove());
 		else offScreen(el);
 	}, 900);
 }

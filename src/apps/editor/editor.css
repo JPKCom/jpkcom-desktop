@@ -463,6 +463,28 @@
 		}
 	}
 
+	/* Instead of a text the draft did not keep; the read-only text area lies underneath */
+	.ed-missing {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		display: grid;
+		place-content: center;
+		justify-items: center;
+		gap: 12px;
+		overflow: auto;
+		padding: 16px;
+		color: var(--text-2);
+		font: 13px/1.5 var(--font);
+		text-align: center;
+
+		> p {
+			max-width: 44ch;
+			margin: 0;
+			overflow-wrap: anywhere;
+		}
+	}
+
 	.ed-measure {
 		position: absolute;
 		visibility: hidden;
@@ -488,6 +510,10 @@
 			overflow: hidden;
 			text-overflow: ellipsis;
 		}
+	}
+
+	.ed-enc {
+		flex: none;
 	}
 
 	.ed-file {

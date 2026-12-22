@@ -1,9 +1,10 @@
-/* JPKCom Desktop — tests: storage registry (reset groups shown or hidden through visible(), reset of hidden groups, keys of another installation) — © Jean Pierre Kolb — MIT License */
+/* JPKCom Desktop — tests: storage registry (reset groups shown or hidden through visible(), reset of hidden groups, restoring all or nothing, keys of another installation) — © Jean Pierre Kolb — MIT License */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { storage } from '../src/core/storage-registry.js';
 import { store } from '../src/core/store.js';
+import { on } from '../src/core/bus.js';
 
 /* A Storage stand-in for the shared store (it reads globalThis.localStorage lazily) */
 const memory = new Map();
@@ -94,6 +95,44 @@ test('reset groups: removeModule withdraws hidden groups as well', () => {
 	assert.ok(ids(storage.resetGroups({ all: true })).includes('gone-pred'));
 	storage.removeModule('gone');
 	assert.equal(ids(storage.resetGroups({ all: true })).includes('gone-pred'), false);
+});
+
+/* ---------- Restoring a backup: all or nothing ---------- */
+
+test('restore: a backup that does not fit changes nothing and reports false', () => {
+	const real = globalThis.localStorage.setItem;
+	const size = () => [...memory].reduce((n, [k, v]) => n + k.length + v.length, 0);
+	const events = [];
+	const off = on('storage:restore', e => events.push(e.names));
+	for (const k of [...memory.keys()]) memory.delete(k);
+	for (const n of ['r-one', 'r-two', 'r-three', 'r-new']) storage.registerKey(n, { type: 'json' }, 'restore-demo');
+	try {
+		store.setJson('r-one', 'x'.repeat(100));
+		store.setJson('r-two', 'small');
+		store.setJson('r-three', [3]);
+		const quota = size() + 20;
+		globalThis.localStorage.setItem = (k, v) => {
+			if (size() - (memory.has(k) ? k.length + memory.get(k).length : 0) + k.length + v.length > quota) throw new Error('QuotaExceededError');
+			real(k, v);
+		};
+		const before = [...memory].sort();
+		/* r-one shrinks and r-new appears before r-two fails */
+		const entries = [{ name: 'r-one', value: 'y' }, { name: 'r-new', value: 1 }, { name: 'r-two', value: 'z'.repeat(400) }];
+		assert.equal(storage.restore(entries), false);
+		assert.deepEqual([...memory].sort(), before);
+		assert.deepEqual(events, [], 'nothing was restored');
+
+		/* what fits in the end is written, whatever the order of the entries */
+		assert.equal(storage.restore([{ name: 'r-two', value: 'z'.repeat(90) }, { name: 'r-one', value: 'y' }]), true);
+		assert.equal(store.getJson('r-two'), 'z'.repeat(90));
+		assert.equal(store.getJson('r-one'), 'y');
+		assert.deepEqual(events, [['r-two', 'r-one']]);
+	} finally {
+		off();
+		globalThis.localStorage.setItem = real;
+		storage.removeModule('restore-demo');
+		for (const k of [...memory.keys()]) memory.delete(k);
+	}
 });
 
 /* ---------- Another installation whose namespace starts with this one ('jpkdesk-next' next to 'jpkdesk', §14) ---------- */

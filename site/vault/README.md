@@ -90,5 +90,5 @@ Upload the `.bin` file into `config.vault.dir` on the server. The server must
   `X-Robots-Tag: noindex`,
 - serve the desktop over **https** (WebCrypto needs a secure context; `localhost` counts).
 
-Then type `login` in the terminal of the desktop. `logout` hides the bookmarks again and forgets a kept
-login; Settings → Reset → "Private bookmarks" does the same.
+Then type `login` in the terminal of the desktop. `logout` hides the bookmarks again — in every
+open tab of the desktop — and forgets a kept login; Settings → Reset → "Private bookmarks" does the same.

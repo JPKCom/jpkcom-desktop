@@ -167,3 +167,125 @@ test('Bright Sky: requests and answer', () => {
 	assert.equal(r2.temp, 12);
 	assert.equal(r2.station, null);
 });
+
+/* ---------- The module: place, location consent, requests ---------- */
+
+/* The desktop's API in Node: storage, a document that takes every call, fetch() answering when told to */
+async function startWeather(t) {
+	const stored = new Map();
+	const element = () => new Proxy(() => {}, {
+		get: (_, k) => (k === Symbol.toPrimitive ? () => '' : k === 'hidden' ? false : element()),
+		set: () => true,
+		apply: () => element()
+	});
+	const requests = [];
+	const stubs = {
+		DESKTOP_CONFIG: { services: { weather: true, geolocation: true }, weather: {
+			defaultPlace: 'berlin',
+			places: [{ id: 'berlin', name: 'Berlin', lat: 52.52, lon: 13.41, tz: 'Europe/Berlin' }, { id: 'tokyo', name: 'Tokyo', lat: 35.68, lon: 139.69 }]
+		} },
+		localStorage: {
+			getItem: k => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, String(v)), removeItem: k => stored.delete(k),
+			key: i => [...stored.keys()][i], get length() { return stored.size; }
+		},
+		document: element(),
+		location: new URL('http://localhost/'),
+		addEventListener() {},
+		fetch: url => new Promise(answer => {
+			const q = new URL(url).searchParams;
+			requests.push({
+				place: `${q.get('latitude')},${q.get('longitude')}`,
+				answer: async () => {
+					answer(Response.json({ current: { time: Math.floor(Date.now() / 1000), temperature_2m: 12, weather_code: 0, is_day: 1 } }));
+					await settle();
+				}
+			});
+		})
+	};
+	for (const [name, value] of Object.entries(stubs)) {
+		const before = Object.getOwnPropertyDescriptor(globalThis, name);
+		Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+		t.after(() => (before ? Object.defineProperty(globalThis, name, before) : delete globalThis[name]));
+	}
+	let found = null;
+	Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { getCurrentPosition: ok => { found = ok; } } });
+	const settle = () => new Promise(r => setImmediate(() => setImmediate(() => setImmediate(r))));
+	const { default: Desk } = await import('../src/core/api.js');
+	const { default: weather } = await import('../src/modules/weather/index.js');
+	t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+	const services = {};
+	for (const c of weather.consent) Desk.consent.register(c, 'weather');
+	weather.setup({ ...Desk, provide: (name, impl) => { services[name] = impl; } });
+	Desk.emit('desk:ready');
+	t.mock.timers.tick(2400);
+	return {
+		Desk, requests, settle, W: services.weather,
+		found: (latitude, longitude) => found({ coords: { latitude, longitude } }),
+		prefs: () => JSON.parse(stored.get('jpkdesk-weather') ?? 'null'),
+		data: () => JSON.parse(stored.get('jpkdesk-weather-data') ?? 'null')?.key ?? null,
+		traces: () => [...stored.values()].filter(v => /48\.37/.test(v))
+	};
+}
+
+test('module: withdrawing the location consent removes the position at once and fetches the default place', async t => {
+	const { Desk, W, requests, settle, found, prefs, data, traces } = await startWeather(t);
+	Desk.consent.set('weather', true);
+	await settle();
+	await requests[0].answer();
+	assert.equal(data(), 'open-meteo:52.52,13.41');
+
+	const locate = async () => {
+		W.locate();
+		found(48.371, 10.898);
+		await settle();
+	};
+	await locate();
+	assert.equal(requests.at(-1).place, '48.37,10.9');
+	await requests.at(-1).answer();
+	assert.equal(data(), 'open-meteo:48.37,10.9');
+
+	/* an answer is there: gone with the consent, the default place is asked for */
+	Desk.consent.set('geolocation', false);
+	assert.deepEqual(traces(), []);
+	assert.deepEqual(prefs(), { place: 'berlin' });
+	await settle();
+	assert.equal(requests.length, 3);
+	assert.equal(requests.at(-1).place, '52.52,13.41');
+	await requests.at(-1).answer();
+	assert.equal(W.current().key, 'open-meteo:52.52,13.41');
+
+	/* the answer for the position is still under way: dropped, then the default place */
+	await locate();
+	const late = requests.at(-1);
+	assert.equal(late.place, '48.37,10.9');
+	Desk.consent.set('geolocation', false);
+	await late.answer();
+	assert.deepEqual(traces(), []);
+	await settle();
+	assert.equal(requests.at(-1).place, '52.52,13.41');
+	await requests.at(-1).answer();
+	assert.equal(data(), 'open-meteo:52.52,13.41');
+
+	/* the browser finds the position after the consent has gone */
+	const asked = requests.length;
+	W.locate();
+	Desk.consent.set('geolocation', false);
+	found(48.371, 10.898);
+	await settle();
+	assert.deepEqual(traces(), []);
+	assert.equal(requests.length, asked);
+
+	/* another place chosen since: its weather stays, only the position goes */
+	await locate();
+	await requests.at(-1).answer();
+	W.setPlace('tokyo');
+	await settle();
+	await requests.at(-1).answer();
+	const n = requests.length;
+	assert.ok(prefs().lat);
+	Desk.consent.set('geolocation', false);
+	await settle();
+	assert.deepEqual(prefs(), { place: 'tokyo' });
+	assert.equal(data(), 'open-meteo:35.68,139.69');
+	assert.equal(requests.length, n);
+});

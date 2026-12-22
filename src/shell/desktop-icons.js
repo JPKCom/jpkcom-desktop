@@ -8,11 +8,15 @@
    otherwise the person can hide them (stored 'icons': 'shown' | 'hidden',
    body.icons-hidden) from the desktop's context menu or the settings.
 
+   An icon that windows cover completely is no Tab stop (nobody would see the
+   focus there); it is one again as soon as a part of it shows.
+
    An alias never gets an icon of its own: it inherits desktop: true from
    its target, whose icon is already there (ARCHITECTURE §7 "Aliases"). */
 
 import { config } from '../core/config.js';
 import { on } from '../core/bus.js';
+import { isCompact } from '../core/env.js';
 import { t } from '../core/i18n.js';
 import { h, cssEscape, markLang } from '../core/dom.js';
 import { tile } from '../core/icons.js';
@@ -34,6 +38,7 @@ export const isHidden = () => store.get(ICONS_KEY) === 'hidden';
 
 function apply() {
 	document.body.classList.toggle('icons-hidden', !enabled() || isHidden());
+	syncStops();
 }
 
 export function setHidden(hidden) {
@@ -64,6 +69,39 @@ export function render(force = false) {
 		markLang(h('span', { class: 'icon-label', text: registry.name(app) }), registry.nameLang(app)))
 	)));
 	if (focused) ul.querySelector(`.icon[data-app="${cssEscape(focused)}"]`)?.focus({ preventScroll: true });
+	syncStops();
+}
+
+/* Sample points of an icon, as fractions of its size: less than a tenth at an edge counts as covered */
+const POINTS = [0.1, 0.3, 0.5, 0.7, 0.9];
+
+/** Do the window rectangles together hide an icon's rectangle completely? (pure, exported for tests) */
+export const covered = (r, rects) => POINTS.every(fx => POINTS.every(fy => {
+	const x = r.x + r.w * fx;
+	const y = r.y + r.h * fy;
+	return rects.some(w => x >= w.x && x <= w.x + w.w && y >= w.y && y <= w.y + w.h);
+}));
+
+let stopsFrame = 0;
+
+/* Covered icons leave the Tab order: once per frame, after windows came, went or changed their place */
+function syncStops() {
+	cancelAnimationFrame(stopsFrame);
+	stopsFrame = requestAnimationFrame(() => {
+		const wm = service('wm');
+		const rects = (wm?.list?.() ?? []).filter(w => !w.min).map(w => wm.rectOf(w));
+		const ws = rects.length ? wm.workspace.getBoundingClientRect() : null;
+		const hidden = [...ul.querySelectorAll('.icon')].map(btn => {
+			/* On a phone a window is a card over the whole home screen */
+			if (!ws || isCompact()) return [btn, !!ws];
+			const b = btn.getBoundingClientRect();
+			return [btn, covered({ x: b.left - ws.left, y: b.top - ws.top, w: b.width, h: b.height }, rects)];
+		});
+		for (const [btn, off] of hidden) {
+			if (off) btn.tabIndex = -1;
+			else btn.removeAttribute('tabindex');
+		}
+	});
 }
 
 /** Marks one icon as selected (null: none). */
@@ -99,6 +137,9 @@ export function initDesktopIcons() {
 		select(null);
 		service('wm')?.focus?.(null);
 	});
+
+	for (const name of ['window:open', 'window:close', 'window:minimize', 'window:change', 'env:compact']) on(name, syncStops);
+	addEventListener('resize', syncStops);
 
 	on('apps:change', () => render());
 	on('lang:change', () => render(true));

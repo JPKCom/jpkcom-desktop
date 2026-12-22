@@ -24,6 +24,7 @@ const METAS = {
 	pt: { name: 'Português', intl: 'pt-PT', dir: 'ltr' },
 	'pt-BR': { name: 'Português (Brasil)', intl: 'pt-BR', dir: 'ltr' },
 	fr: { name: 'Français', intl: 'fr-FR', dir: 'ltr', yes: '^(o|oui|y|yes)$' },
+	sv: { name: 'Svenska', intl: 'sv-SE', dir: 'ltr' },
 	ar: { name: 'العربية', intl: 'ar', dir: 'rtl' },
 	/* a private-use code (RFC 5646 qaa–qtz): an offered language the runtime has no Intl data for */
 	qaa: { name: 'Qaaish', intl: 'qaa', dir: 'ltr' }
@@ -245,6 +246,36 @@ test('formatters use the language tag', async () => {
 	const en = await make({ lang: 'en' });
 	assert.equal(en.i18n.list(['a', 'b', 'c']), 'a, b and c');
 	assert.ok(i18n.compare('ä', 'b') < 0);
+});
+
+test('compare(): one collator per language, renewed with the language and its metadata', async () => {
+	const words = ['Zebra', 'Ärger', 'Apfel', 'datei 10', 'Datei 9'];
+	const { i18n } = await make({ languages: ['de', 'sv', 'en'], lang: 'de' });
+	const { getCanonicalLocales } = Intl;
+	let calls = 0;
+	Intl.getCanonicalLocales = tag => {
+		calls++;
+		return getCanonicalLocales(tag);
+	};
+	try {
+		assert.deepEqual([...words].sort(i18n.compare), ['Apfel', 'Ärger', 'Datei 9', 'datei 10', 'Zebra']);
+		assert.ok(calls <= 2, `the locale is worked out once, not per comparison (${calls} times)`);
+	} finally {
+		Intl.getCanonicalLocales = getCanonicalLocales;
+	}
+	/* Swedish sorts Ä after Z */
+	await i18n.setLang('sv');
+	assert.deepEqual([...words].sort(i18n.compare), ['Apfel', 'Datei 9', 'datei 10', 'Zebra', 'Ärger']);
+	await i18n.setLang('de');
+	assert.equal([...words].sort(i18n.compare)[1], 'Ärger');
+
+	/* used before the metadata is there: the language's real locale counts afterwards */
+	const early = createI18n({ languages: ['xx', 'en'], defaultLang: 'en', load: async () => ({}),
+		loadMeta: async () => ({ intl: 'sv-SE' }), warn: () => {} });
+	early.init('xx');
+	early.compare('a', 'b');
+	await early.loadMetas();
+	assert.ok(early.compare('Ärger', 'Zebra') > 0);
 });
 
 test('invalid dictionary entries are dropped, missing files do not throw', async () => {

@@ -365,8 +365,9 @@ window.DESKTOP_CONFIG = {
 	terminal: { user: 'guest', doh: null, eggs: true, historySize: 100, manUrl: null },
 
 	trash: { days: 30, max: 200 },     // deleted notes and tasks stay this long / at most this many
-	/* Backup files: format id (checked on import), file name prefix, largest accepted file (bytes) */
-	backup: { format: 'jpkcom-desktop-backup', filePrefix: 'jpkcom-desktop', maxBytes: 5242880 },
+	/* Backup files: format id (checked on import), file name prefix, largest accepted file (bytes; with
+	   less than these 16 MiB the desktop may refuse a large backup of its own — the console warns) */
+	backup: { format: 'jpkcom-desktop-backup', filePrefix: 'jpkcom-desktop', maxBytes: 16777216 },
 	/* Private bookmarks (module 'vault' — add 'vault' to modules).
 	   salt: a random value of your own per deployment (node tools/seal-vault.mjs --new-salt); empty = the
 	     public default salt, warned about in the console and by the tool. Changing salt or iterations

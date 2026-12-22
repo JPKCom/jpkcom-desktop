@@ -81,8 +81,8 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   the module's folder; anything else is ignored), from `<folder><lang>/<ns>.js` next to it instead (a site
   app like Hello keeps its texts offline; no request for a core `locales/<lang>/<ns>.js` that does not
   exist). Each file is fetched once with `cache: 'no-cache'`, put under its
-  path (query dropped) and scanned from a clone; `Promise.allSettled` per level, 20 s per file, at most 800
-  files. Against this project with the shipped config: 221 files (exactly the configured modules; the
+  path (query dropped) and scanned from a clone; `Promise.allSettled` level by level, at most 24 requests
+  at a time (`CRAWL_BATCH`), 20 s per file, at most 800 files. Against this project with the shipped config: 221 files (exactly the configured modules; the
   disabled holidays/weather/vault are left out), 4 of them data files (the two feeds, two fortune files —
   a prepared update crawls the other 217); no misses. JavaScript is read without its comments
   (`stripComments()`: a small scanner that keeps strings, template literals with their `${…}` parts and
@@ -98,6 +98,24 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   (network, timeout, or a transient status: 5xx, `408`, `429` — `transient()`) — else it deletes an older
   list, and the first update check crawls again (*Repair* below). An answer with `no-store`/`private` or a
   final HTTP error (`404`, `410`, `403` …) is no such failure (`precacheOne()` gives its error the status).
+  *Another page* (`otherPage(url, res, text)`): a `200` that is not the file — a login or maintenance page.
+  `.js`/`.mjs` without a JavaScript type and `.css` without `text/css` in any case; other files when a
+  redirect led to HTML (not `.html` files and folders); `index.html` when a redirect led to a page without
+  `src/boot/main.js`. `precacheOne()` rejects it (`other`), `load()` of the check gives `now: null` (the copy
+  stays, nothing changed), `networkFirst()` does not store it in the shell cache. After the crawl
+  `servesCode()` decides what these answers were: none of them `index.html` or the boot script, and the boot
+  script comes when asked again → the server's page for missing files, final like a `404`; else all of them
+  count as failures — so a session that ends in the middle of a crawl leaves no half update, and a server
+  that answers `index.html` for everything it does not have still gets a complete copy.
+  *An update that does not arrive* (`installCopy()`): with an active worker, another shell cache of this
+  folder (`older`, what activation would delete) and code files without a final answer (`result.missing`;
+  data files are not counted) the install throws; the new cache is deleted unless it existed before. The
+  worker in charge keeps its complete copy; the browser runs the install again at its next look at `sw.js`.
+  A first install and one into the cache name in use stay tolerant.
+  *`site/config.js`*: `readSiteConfig()` notes an import that failed with a `NetworkError`
+  (`configMissing`); the install then asks for the file itself (`confirmNoConfig()`) and throws when it is
+  there, when the answer is transient or when there is none. A final error, or another page, means the site
+  has no config: the defaults, as in the page. An error thrown by the script itself also means the defaults.
 - **Routing** (`classify`): only same-origin `GET` without `Range`; `pwa.enabled` false → nothing.
   - top-level navigation to `<base>` or `<base>index.html` → shell, one copy under `<base>` (any query);
   - any other navigation in scope (iframes of web apps, other pages of the site at a root install) → the
@@ -161,7 +179,7 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   knows itself as the `active` worker it saw in `activate` or a fetch event). It runs with an
   `AbortController` (`checkCtl`): `updatefound` on the registration, a watch every `CHECK_WATCH_MS`
   (250 ms) and every look between steps abort it; the delay ends early (`pause()`), the runtime refreshes,
-  the compare batches and every level of the crawl (`precache(…, { signal, stop })`) look first, and the
+  the compare batches and every batch of the crawl (`precache(…, { signal, stop })`) look first, and the
   requests in flight get the signal (`withTimeout(ms, fn, outer, use)`: the signal reaches the request
   until `use` has read its answer — the crawl's `cache.put()`, the compare's bytes — so the body of an
   aborted request ends too; the timeout covers the answer, not its body). Bodies the check compares are
@@ -169,7 +187,7 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   `index.html` (`fresh`) has no request of the worker's: the check waits for it only until the abort
   (`untilAbort()`) or `INSTALL_TIMEOUT_MS` (then it fetches `index.html` itself), reads it with
   `readBytes()`, and cancels the body of an answer nobody reads (`discard()`; also when the delay ended
-  for a newer worker). An aborted crawl waits for its level to settle and rejects; `-next` is deleted, the
+  for a newer worker). An aborted crawl waits for its batch to settle and rejects; `-next` is deleted, the
   marker never written, no `desk:update` posted. The newer worker brings its own copy and the next start
   checks again. When the compare found a change, `recheckWorker()` lets the browser compare `sw.js` and
   its imported scripts (`registration.update()`, at most `INSTALL_TIMEOUT_MS`, failures ignored) before
@@ -178,7 +196,11 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   could wait about a minute for a running crawl on a slow server, and a reload in that time could hang)):
   every shell file except data files is fetched with `cache: 'no-cache'` (index.html from the navigation
   preload answer) in batches of `CHECK_BATCH` and compared byte for byte with the copy (or the prepared
-  one). A difference → the install crawl into `-next` (without data files: neither roots nor URLs met on the
+  one). Without a difference the policy headers of `index.html` follow (`policyOf()`, `POLICY_HEADERS`): the
+  same bytes with other values → the copy (of `-next`, when an update is prepared) is replaced in place,
+  nothing is announced, so a value that is new in every answer costs one small write and no more. They come from
+  a request of the check's own with `cache: 'reload'` (`cacheMode()`, also in the crawl), not from the
+  preload answer: that goes through the HTTP cache, and a `304` may leave the old headers on it. A difference → the install crawl into `-next` (without data files: neither roots nor URLs met on the
   way); a crawl with network failures (or a transient HTTP status: 5xx, `408`, `429`; not a final one such
   as `404`) is dropped, else the marker (its body: the crawl's
   list of code files, `listOf(result.kept)`) is written last and every window client gets

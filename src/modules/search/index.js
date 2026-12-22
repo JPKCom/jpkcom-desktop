@@ -511,6 +511,9 @@ export default {
 		/* The magnifier in the menu bar, once there is a menu bar */
 		btn = desk.h('button', {
 			type: 'button', class: 'mb-item mb-search', id: 'mb-search', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
+			/* While the palette is open the field keeps the focus: moving it here would close the palette
+			   (focusout) before the click, which would then open a new one */
+			onmousedown: e => { if (el) e.preventDefault(); },
 			onclick: toggle
 		}, desk.icon('ti-search'));
 		labelButton();

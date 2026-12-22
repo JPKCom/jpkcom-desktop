@@ -2,8 +2,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { buildConfig, deepMerge, DEFAULTS, legacyMatcher } from '../src/core/config.js';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { buildConfig, deepMerge, isPlainObject, DEFAULTS, legacyMatcher } from '../src/core/config.js';
 import { orderByRequires } from '../src/core/modules.js';
 import tabler from '../src/icons/tabler.js';
 
@@ -167,6 +171,15 @@ test('config: trash, backup and wallpaper tones are validated with a warning', (
 	assert.ok(!warnings.some(w => w.startsWith('unexpected')));
 });
 
+test('config: a backup limit below what the desktop can write is kept, with a warning', () => {
+	const warnings = [];
+	assert.equal(buildConfig({ backup: { maxBytes: 5242880 } }, m => warnings.push(m)).backup.maxBytes, 5242880);
+	assert.equal(warnings.filter(w => w.includes('backup.maxBytes') && w.includes(String(DEFAULTS.backup.maxBytes))).length, 1);
+	warnings.length = 0;
+	buildConfig({ backup: { maxBytes: DEFAULTS.backup.maxBytes * 2 } }, m => warnings.push(m));
+	assert.deepEqual(warnings, []);
+});
+
 test('config: offline.legacyCaches defaults to [] and is cleaned with warnings', () => {
 	const warnings = [];
 	const plain = buildConfig({}, m => warnings.push(m));
@@ -260,5 +273,49 @@ test('config: a non-array iconSets (true, {}) is warned about and becomes []', (
 		const warns = [];
 		assert.deepEqual([...buildConfig({ iconSets: v }, w => warns.push(w)).iconSets], [], JSON.stringify(v));
 		assert.match(warns.join('\n'), /config\.iconSets is invalid/);
+	}
+});
+
+test('config: a section with the wrong shape is replaced by its default, with one warning each', () => {
+	const sections = Object.keys(DEFAULTS).filter(k => isPlainObject(DEFAULTS[k]));
+	assert.ok(sections.includes('boot') && sections.length > 25, sections.join(' '));
+	for (const key of sections) {
+		for (const wrong of [null, false, 'none', 7, []]) {
+			const warnings = [];
+			const c = buildConfig({ [key]: wrong }, m => warnings.push(m));
+			assert.deepEqual(c[key], buildConfig(undefined)[key], `${key}: ${JSON.stringify(wrong)}`);
+			assert.equal(warnings.length, 1, `${key}: ${JSON.stringify(wrong)} — ${warnings.join(' | ')}`);
+			assert.ok(warnings[0].startsWith(`config.${key} `), warnings[0]);
+		}
+	}
+	/* sections inside a section that the core reads without looking twice */
+	for (const [key, sub] of [['theme', 'windowControls'], ['wm', 'iframe'], ['about', 'copyright']]) {
+		const warnings = [];
+		const c = buildConfig({ [key]: { [sub]: null } }, m => warnings.push(m));
+		assert.deepEqual(c[key][sub], DEFAULTS[key][sub], `${key}.${sub}`);
+		assert.equal(warnings.length, 1, warnings.join(' | '));
+	}
+});
+
+test('config: boot.enabled and boot.ms are checked (the boot cover waits for boot.ms)', () => {
+	const warnings = [];
+	const c = buildConfig({ boot: { enabled: 'no', ms: '900' } }, m => warnings.push(m));
+	assert.deepEqual({ ...c.boot }, DEFAULTS.boot);
+	assert.equal(warnings.length, 2);
+	assert.equal(buildConfig({ boot: { ms: -1 } }).boot.ms, DEFAULTS.boot.ms);
+	assert.deepEqual({ ...buildConfig({ boot: { enabled: false, ms: 0 } }, m => assert.fail(m)).boot }, { enabled: false, ms: 0 });
+});
+
+test('validator CLI: a section with the wrong shape in site/config.js is a warning', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'config-shape-'));
+	try {
+		const conf = join(dir, 'config.js');
+		writeFileSync(conf, 'window.DESKTOP_CONFIG = { boot: null };\n');
+		const run = spawnSync(process.execPath, [fileURLToPath(new URL('../tools/validate-manifest.mjs', import.meta.url)), '--config', conf, '--json'], { encoding: 'utf8' });
+		const out = JSON.parse(run.stdout);
+		assert.deepEqual(out.errors, []);
+		assert.ok(out.warnings.some(w => w.msg.startsWith('config.boot is invalid (null)')), run.stdout);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

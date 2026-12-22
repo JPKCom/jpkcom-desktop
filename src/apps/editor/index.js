@@ -5,7 +5,10 @@
    expressions, match case), open and save local files (Ctrl/⌘+O, S,
    Shift+S) — through the File System Access API where the browser has it
    (Save then writes back into the same file), else a file input and a
-   download. Every tab's draft survives in storage key 'editor' (model.js).
+   download. Files keep their line endings, byte order mark and UTF-16; what
+   is not UTF-8 is read as Windows-1252, and saving asks before it converts.
+   Every tab's draft survives in storage key 'editor' (model.js), which the
+   windows of several browser tabs share: they merge it document by document.
 
    One textarea per tab (hidden when not current), so each keeps its own
    undo history, cursor and scroll; gutter, highlight layers and the wrap
@@ -21,7 +24,7 @@
    opens (app field load, windowStyles). */
 
 import Desk from '../../core/api.js';
-import { DEFAULTS, cleanDraft, emptyDoc, draftChars } from './model.js';
+import { DEFAULTS, cleanDraft, draftChars, nextRev } from './model.js';
 
 const { t, store } = Desk;
 export const KEY = 'editor';
@@ -31,10 +34,8 @@ export const cfg = () => ({ ...DEFAULTS, ...(Desk.modules.config('editor') ?? {}
 
 const validateDraft = v => cleanDraft(v, cfg());
 
-export function loadDraft() {
-	const c = cfg();
-	return store.getJson(KEY, validateDraft, null) ?? { tabs: [emptyDoc()], current: null, wrap: c.wrap, ws: c.invisibles };
-}
+/** The stored draft (cleaned), or null when there is none */
+export const readDraft = () => store.getJson(KEY, validateDraft, null);
 
 export default {
 	id: 'editor',
@@ -73,6 +74,15 @@ export default {
 				return win.state.editor?.openFile(file) ?? false;
 			}
 		}
+	},
+
+	setup(desk) {
+		/* Documents from a backup count as changed now: a window in another browser tab
+		   would otherwise take them for older states of its own and put those back */
+		desk.on('storage:restore', ({ names } = {}) => {
+			const draft = names?.includes(KEY) ? readDraft() : null;
+			if (draft) store.setJson(KEY, { ...draft, tabs: draft.tabs.map(doc => ({ ...doc, rev: nextRev(doc.rev) })) });
+		});
 	},
 
 	/* Optional config section editor: { maxTabs, maxFileBytes, wrap, invisibles } */

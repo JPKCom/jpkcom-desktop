@@ -36,6 +36,33 @@ export function search(notes, query) {
 /** Drops notes without text, except the one with id keep. Returns the new list. */
 export const dropEmpty = (notes, keep) => notes.filter(n => n.id === keep || n.text.trim());
 
+/**
+ * Two browser tabs, one storage: the notes of this window and the stored ones become one list, note
+ * by note. base: the notes as this window last read or wrote them — it tells an edit from an older
+ * state and a deletion from a note the other side does not know yet. A note changed on one side takes
+ * that side, one changed on both the newer text (modified); a deletion counts unless the note was
+ * edited on the other side. keep: the id of the note this window shows — while empty it stays, though
+ * another window dropped it. Returns copies.
+ */
+export function mergeNotes(base, mine, theirs, keep = null) {
+	const was = new Map(base.map(n => [n.id, n]));
+	const here = new Map(mine.map(n => [n.id, n]));
+	const there = new Map(theirs.map(n => [n.id, n]));
+	const edited = n => {
+		const b = was.get(n.id);
+		return !b || b.text !== n.text || b.modified !== n.modified;
+	};
+	const out = [];
+	for (const n of theirs) {
+		const m = here.get(n.id);
+		if (!m) {
+			if (edited(n)) out.push(n);
+		} else out.push(edited(m) && (!edited(n) || m.modified >= n.modified) ? m : n);
+	}
+	for (const m of mine) if (!there.has(m.id) && (edited(m) || (m.id === keep && !m.text.trim()))) out.push(m);
+	return out.map(n => ({ ...n }));
+}
+
 /** A note coming back from the trash becomes the current one (a new id when its old one is taken) */
 export function restoreNote(data, n) {
 	const note = cleanNote(n);

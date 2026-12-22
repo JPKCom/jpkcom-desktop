@@ -17,9 +17,16 @@
    This file imports core modules only, so any module may import it.
 
    Geometry: every window keeps a free rectangle (win.rect, workspace
-   pixels). What is shown follows from the layout: compact mode → a card
-   above the dock; 'max' → the whole area; 'left'/'right' → a half. Inline
-   geometry is set through CSSOM (el.style.left …), which the CSP allows.
+   pixels): the geometry the person wants. What is shown follows from the
+   layout: compact mode → a card above the dock; 'max' → the whole area;
+   'left'/'right' → a half; free → win.rect limited to the workspace
+   (shownRect()). A small browser window therefore never changes win.rect;
+   drag and resize start from what is shown and write only what they change.
+   Inline geometry is set through CSSOM (el.style.left …), which the CSP allows.
+
+   Focus: the active window is the one with the keyboard. Moving the focus by
+   keyboard into another window activates it and brings it to the front
+   (followKeyboard()), so nobody works in a window they cannot see.
 
    The contract (signatures, the window object, events, hook points) is in
    docs/ARCHITECTURE.md → "WM API". */
@@ -28,7 +35,7 @@ import { config } from '../core/config.js';
 import { ROOT, isCompact, reduceMotion, clamp } from '../core/env.js';
 import { emit, on } from '../core/bus.js';
 import { t, L } from '../core/i18n.js';
-import { h, markLang } from '../core/dom.js';
+import { focusable, h, markLang } from '../core/dom.js';
 import { icon, tile } from '../core/icons.js';
 import { registry } from '../core/registry.js';
 import { acceptPath } from '../core/router.js';
@@ -129,11 +136,54 @@ export function layoutRect(layout) {
 	return { x: layout === 'left' ? gap : a.w - gap - w, y: gap, w, h: a.h - gap * 2 };
 }
 
-/** The rectangle a window is shown at right now (compact card, layout or its free rect). */
+/**
+ * What a free rectangle looks like in a workspace of ws.w × ws.h (pure): never wider than it,
+ * the title bar within reach. A window taller than the workspace gets the height above the
+ * dock (ws.free). A fixed window keeps its size; it cannot be resized, so one that is taller
+ * than the space above the dock fills that space.
+ */
+export function shownRect(r, ws, fixed = false) {
+	const free = ws.free ?? ws.h;
+	const w = fixed ? r.w : Math.min(r.w, ws.w);
+	return {
+		x: clamp(r.x, 100 - w, ws.w - 100), y: fixed && r.h > free ? 0 : clamp(r.y, 0, ws.h - 40),
+		w, h: fixed || r.h > ws.h ? Math.min(r.h, free) : r.h
+	};
+}
+
+/**
+ * The rectangle after pulling an edge or corner by dx/dy (pure): start is the shown rectangle.
+ * The opposite edge stays; where it lies outside the workspace it comes in once the window has
+ * the workspace's full size.
+ */
+export function resizedRect(start, dir, dx, dy, ws, [minW, minH] = [0, 0]) {
+	const r = { ...start };
+	const right = start.x + start.w;
+	const bottom = start.y + start.h;
+	if (dir.includes('e')) {
+		const to = clamp(right + dx, start.x + minW, ws.w);
+		r.w = Math.min(to - start.x, ws.w);
+		r.x = to - r.w;
+	}
+	if (dir.includes('s')) r.h = clamp(start.h + dy, minH, ws.h - start.y);
+	if (dir.includes('w')) {
+		r.x = clamp(start.x + dx, 0, Math.min(right - minW, ws.w - 100));
+		r.w = Math.min(right - r.x, ws.w);
+	}
+	if (dir.includes('n')) {
+		r.y = clamp(start.y + dy, 0, Math.min(bottom - minH, ws.h - 40));
+		r.h = Math.min(bottom - r.y, ws.h);
+	}
+	return r;
+}
+
+/** The rectangle a window is shown at right now (compact card, layout or its free rect within the workspace). */
 export function rectOf(win) {
 	if (isCompact()) return cardRect();
 	if (win.layout) return layoutRect(win.layout);
-	return win.rect;
+	const ws = { w: workspace.clientWidth, h: workspace.clientHeight };
+	if (win.app.fixed || win.rect.h > ws.h) ws.free = area().h;
+	return shownRect(win.rect, ws, !!win.app.fixed);
 }
 
 function apply(win) {
@@ -175,6 +225,7 @@ function initialRect(app) {
 /**
  * The free rectangle of a window (a copy); with r, sets it (minimum size
  * from config.wm.minSize) and shows it — the session restores through this.
+ * This is the wanted geometry; a small workspace limits only what rectOf() gives.
  */
 export function rect(win, r) {
 	if (!win) return null;
@@ -541,7 +592,7 @@ function wirePointer(win) {
 		e.preventDefault();
 		const sx = e.clientX;
 		const sy = e.clientY;
-		let base = { ...win.rect };
+		let base = rectOf(win);
 		let dragging = false;
 
 		track(bar, e, 'default', ev => {
@@ -556,11 +607,14 @@ function wirePointer(win) {
 					const left = workspace.getBoundingClientRect().left;
 					const ratio = (sx - left - shown.x) / shown.w;
 					setLayout(win, null, { quiet: true });
-					base = { ...win.rect, x: sx - left - ratio * win.rect.w, y: shown.y };
+					base = rectOf(win);
+					base.x = sx - left - ratio * base.w;
+					base.y = shown.y;
 				}
 				eachDrag('start', win, ev);
 			}
-			win.rect.x = clamp(base.x + dx, 100 - win.rect.w, workspace.clientWidth - 100);
+			/* Only the position: the wanted size stays, also while less of it is shown */
+			win.rect.x = clamp(base.x + dx, 100 - base.w, workspace.clientWidth - 100);
 			win.rect.y = clamp(base.y + dy, 0, workspace.clientHeight - 40);
 			apply(win);
 			eachDrag('move', win, ev);
@@ -593,7 +647,8 @@ function wirePointer(win) {
 			if (e.button !== 0) return;
 			e.preventDefault();
 			const dir = handle.dataset.dir;
-			const start = { ...win.rect };
+			const start = rectOf(win);
+			let moved = false;
 			const sx = e.clientX;
 			const sy = e.clientY;
 			const cursor = getComputedStyle(handle).cursor;
@@ -601,18 +656,13 @@ function wirePointer(win) {
 			track(handle, e, cursor, ev => {
 				const dx = ev.clientX - sx;
 				const dy = ev.clientY - sy;
-				const r = { ...start };
-				if (dir.includes('e')) r.w = clamp(start.w + dx, MIN_W, workspace.clientWidth - start.x);
-				if (dir.includes('s')) r.h = clamp(start.h + dy, MIN_H, workspace.clientHeight - start.y);
-				if (dir.includes('w')) {
-					r.w = clamp(start.w - dx, MIN_W, start.x + start.w);
-					r.x = start.x + start.w - r.w;
-				}
-				if (dir.includes('n')) {
-					r.h = clamp(start.h - dy, MIN_H, start.y + start.h);
-					r.y = start.y + start.h - r.h;
-				}
-				win.rect = r;
+				/* A click on the edge changes nothing */
+				if (!moved && !dx && !dy) return;
+				moved = true;
+				const r = resizedRect(start, dir, dx, dy, { w: workspace.clientWidth, h: workspace.clientHeight }, [MIN_W, MIN_H]);
+				/* Pulling a side edge says nothing about the wanted height, and the other way round */
+				if (/[ew]/.test(dir)) Object.assign(win.rect, { x: r.x, w: r.w });
+				if (/[ns]/.test(dir)) Object.assign(win.rect, { y: r.y, h: r.h });
 				apply(win);
 			}, () => changed(win, 'geometry'));
 		});
@@ -623,9 +673,23 @@ function wirePointer(win) {
    Focus, show, layouts, minimise, close
    ============================================================ */
 
-/** Keyboard input of a web window belongs to the page inside (games!), not to the desktop */
+/* The modal dialog that keeps the keyboard out of a window: a question in it, or one over the whole page */
+const modalOver = win => [...document.querySelectorAll('[aria-modal="true"]')].find(m => {
+	const host = m.closest('.win');
+	return !host || host === win.el;
+}) ?? null;
+
+/**
+ * Keyboard input of a web window belongs to the page inside (games!), not to the desktop.
+ * While that page loads, the focus waits on the window itself: the blank frame has no
+ * shortcuts yet (they are attached with its 'load' event, which then moves the focus in).
+ */
 function focusFrame(win) {
-	if (!win?.frame || win !== active) return;
+	if (!win?.frame || win !== active || modalOver(win)) return;
+	if (win.state.loading) {
+		if (!win.el.contains(document.activeElement) || document.activeElement === win.frame) win.el.focus({ preventScroll: true });
+		return;
+	}
 	try {
 		win.frame.contentWindow.focus();
 	} catch {
@@ -636,7 +700,8 @@ function focusFrame(win) {
 /** Brings a window to the front and marks it active (null: no active window). */
 export function focus(win) {
 	const next = win && wins.get(win.app.id) === win ? win : null;
-	if (next && next !== active) next.el.style.zIndex = String(++zTop);
+	/* The active window can lie behind another one (side by side raises the partner) */
+	if (next && (next !== active || zOf(next) < zTop)) next.el.style.zIndex = String(++zTop);
 	const switched = next !== active;
 	active = next;
 	for (const w of wins.values()) w.el.classList.toggle('is-active', w === active);
@@ -660,14 +725,45 @@ export function focusTop() {
 	return top;
 }
 
-/** Shows a window: brings it back from the dock, to the front, focus inside. */
+/** Shows a window: brings it back from the dock, to the front, focus inside (an open question first). */
 export function show(win) {
 	if (!win || wins.get(win.app.id) !== win) return;
 	if (win.min) unminimize(win);
 	focus(win);
-	win.el.focus({ preventScroll: true });
+	if (!focusWindow(win)) return;
 	focusFrame(win);
 	hook(win, 'focus');
+}
+
+/* DOM focus on the window itself (true), or into the question open in it (false): Esc must reach that one */
+function focusWindow(win) {
+	const question = win.body.querySelector('[aria-modal="true"]');
+	((question && focusable(question)[0]) ?? win.el).focus({ preventScroll: true });
+	return !question;
+}
+
+/*
+ * Moving the focus by keyboard into a window that is not active activates it and brings it
+ * to the front. "By keyboard": Tab was the last input here, or the focus comes out of a
+ * frame (its keys never reach this page). Focus set by code and the mouse change no order;
+ * the overview walks through the windows itself.
+ */
+function followKeyboard() {
+	let byKey = false;
+	const follow = node => {
+		if (!byKey || service('overview')?.isOpen?.()) return;
+		const el = node?.closest?.('.win');
+		for (const w of wins.values()) if (w.el === el && !w.min) focus(w);
+	};
+	addEventListener('keydown', e => { byKey = e.key === 'Tab'; }, true);
+	addEventListener('pointerdown', () => { byKey = false; }, true);
+	layer.addEventListener('focusin', e => follow(e.target));
+	/* Into a frame: no focusin for the page inside, but this window loses the focus */
+	addEventListener('blur', () => setTimeout(() => {
+		if (document.activeElement?.tagName !== 'IFRAME') return;
+		follow(document.activeElement);
+		byKey = true;
+	}, 0));
 }
 
 /**
@@ -769,7 +865,7 @@ export function minimize(win, { animate: anim = true } = {}) {
  */
 function refocus(top, appId) {
 	if (top && !top.min) {
-		top.el.focus({ preventScroll: true });
+		focusWindow(top);
 		return;
 	}
 	let item = null;
@@ -830,15 +926,10 @@ export function closeAll() {
 	for (const w of [...wins.values()]) close(w);
 }
 
-/** Keeps windows reachable after the viewport changed (also on 'env:compact'). */
+/** Shows every window within the viewport after it changed (also on 'env:compact'); win.rect stays. */
 export function relayout() {
 	if (!workspace) return;
-	for (const w of wins.values()) {
-		w.rect.w = Math.min(w.rect.w, workspace.clientWidth);
-		w.rect.x = clamp(w.rect.x, 100 - w.rect.w, workspace.clientWidth - 100);
-		w.rect.y = clamp(w.rect.y, 0, workspace.clientHeight - 40);
-		apply(w);
-	}
+	for (const w of wins.values()) apply(w);
 }
 
 /**
@@ -1090,6 +1181,20 @@ function syncFrame(win) {
 	changed(win, 'location');
 }
 
+/* The desktop loads something into the frame: the spinner shows, a focus inside waits on the window (focusFrame) */
+function startLoad(win) {
+	win.state.loading = true;
+	win.el.querySelector('.win-loading')?.classList.remove('is-done');
+	if (win === active && document.activeElement === win.frame) win.el.focus({ preventScroll: true });
+}
+
+/* The page is there: in with the focus — only when nobody else has it by now (search, All apps, a question …) */
+function enterFrame(win) {
+	const at = document.activeElement;
+	const free = !at || at === document.body || win.el.contains(at);
+	if (free && !service('overview')?.isOpen?.()) focusFrame(win);
+}
+
 defineKind('web', {
 	mount(win, body, bar, opts) {
 		const start = appHref(win.app);
@@ -1104,6 +1209,7 @@ defineKind('web', {
 			sandbox: own(win.app.sandbox) ?? own(config.wm.iframe.sandbox)
 		});
 		frame.addEventListener('load', () => {
+			win.state.loading = false;
 			loader.classList.add('is-done');
 			try {
 				service('shortcuts')?.watch?.(frame);
@@ -1114,11 +1220,15 @@ defineKind('web', {
 				win.state.loaded = locationOf(win);
 				win.state.expect = false;
 			}
-			focusFrame(win);
+			enterFrame(win);
 		});
+		/* The focus comes back to the window after a search or a question, or a click on the title: on into the
+		   page. The overview picks windows by their focus, and while the page loads it waits here (focusFrame) */
+		win.el.addEventListener('focus', () => { if (!service('overview')?.isOpen?.()) focusFrame(win); });
 		body.classList.add('has-frame');
 		body.append(frame, loader);
 		win.frame = frame;
+		win.state.loading = true;
 		win.state.expect = true;
 		win.state.startPath = new URL(start).pathname;
 		win.state.reloadBtn = win.button({ icon: 'ti-refresh', label: t('core.reload'), onClick: () => reload(win) });
@@ -1142,7 +1252,7 @@ defineKind('web', {
 			if (path === win.state.startPath && next) {
 				win.state.startPath = new URL(next).pathname;
 				win.state.expect = true;
-				win.el.querySelector('.win-loading')?.classList.remove('is-done');
+				startLoad(win);
 				win.frame.src = next;
 			}
 		} else {
@@ -1150,7 +1260,7 @@ defineKind('web', {
 		}
 	},
 	reload(win) {
-		win.el.querySelector('.win-loading')?.classList.remove('is-done');
+		startLoad(win);
 		try {
 			win.frame.contentWindow.location.reload();
 		} catch {
@@ -1180,7 +1290,7 @@ defineKind('web', {
 		const target = new URL(wanted, location.href);
 		if (loading ? win.frame.src === target.href : target.pathname + target.search === now) return;
 		win.state.expect = true;
-		win.el.querySelector('.win-loading')?.classList.remove('is-done');
+		startLoad(win);
 		win.frame.src = target.href;
 	},
 	/* A stored location stays where the app lives (its scope or default folder, ARCHITECTURE §15) — never the
@@ -1289,6 +1399,8 @@ export function initWM() {
 	registry.setKindCheck(kind => kind === 'link' || (kind === 'launcher' ? hasService('launcher') : kinds.has(kind)));
 	on('wm:kind', () => registry.refresh());
 	on('service:provide', ({ name }) => { if (name === 'launcher') registry.refresh(); });
+
+	followKeyboard();
 
 	addEventListener('resize', relayout);
 	on('env:compact', relayout);

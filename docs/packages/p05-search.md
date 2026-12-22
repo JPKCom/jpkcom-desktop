@@ -138,8 +138,9 @@ new-tab hint.
 `div[role=option][aria-selected]` rows. Rows are never focused, so the field keeps the focus (and the
 phone keyboard); `pointerdown` on a row is prevented. ↑/↓ move (wrapping), Enter opens, the first Esc
 clears the query, the second closes and returns the focus (to the element that had it, else the
-button). The mouse selects on hover (mouse pointers only). Tab out of the palette closes it; a phone
-keyboard's "Done" (blur without a new target) does not. The selected row scrolls into view inside the
+button). A click on the magnifier while the palette is open closes it: pressing it leaves the focus in
+the field, so the click alone decides. The mouse selects on hover (mouse pointers only). Tab out of the
+palette closes it; a phone keyboard's "Done" (blur without a new target) does not. The selected row scrolls into view inside the
 list only (never `scrollIntoView`, which would scroll the desktop); the first row of a group brings its
 heading along. The status (result count, loading, unavailable) is announced through the shared live
 region (`Desk.announce`) once typing pauses for 700 ms — not while a provider is loading. Link apps
@@ -175,7 +176,8 @@ Invalid values are warned (`[desktop] config.search: …`) and replaced by their
   .search-status .search-keys` — every child rule is scoped to `.search-palette`, so other parts may use
   `.search-*` names in their own windows. `.mb-search` (the menu bar button's padding/hover). Tokens only:
   `--glass-strong --line --line-strong --text* --accent --on-accent --mark-on-accent --highlight
-  --tile-shadow-sm --scroll-thumb --z-popover --mb-total --dur --ease --shade --ink`.
+  --tile-shadow-sm --scroll-thumb --z-popover --mb-total --dur --ease --shade --ink`. In forced colours
+  the selected row is drawn in `Highlight` / `HighlightText`.
 
 ## Deviations from the original
 

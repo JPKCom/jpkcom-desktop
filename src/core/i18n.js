@@ -180,6 +180,7 @@ export function createI18n({ languages, defaultLang, debug = false, load, loadMe
 			}
 			metas.set(code, Object.freeze({ ...META_DEFAULT, name: code, intl: code, ...(isObj(m) ? m : {}) }));
 		}));
+		sorting = null;
 	}
 
 	const meta = (code = lang) => metas.get(code) ?? { ...META_DEFAULT, name: code, intl: code };
@@ -196,6 +197,14 @@ export function createI18n({ languages, defaultLang, debug = false, load, loadMe
 		const id = `${Ctor.name}|${locale(code)}|${JSON.stringify(opts ?? {})}`;
 		if (!cache.has(id)) cache.set(id, new Ctor(locale(code), opts));
 		return cache.get(id);
+	}
+
+	/* The comparison of the current language's collator, kept bound: sorting calls it thousands of times,
+	   and intl() works out its cache key on every call. Renewed when the language or its metadata changes */
+	let sorting = null;   // { lang, compare }
+	function compare(a, b) {
+		if (sorting?.lang !== lang) sorting = { lang, compare: intl(Intl.Collator, lang, { sensitivity: 'base', numeric: true }).compare };
+		return sorting.compare(a, b);
 	}
 
 	const fmtNumber = (n, opts, code = lang) => intl(Intl.NumberFormat, code, opts).format(n);
@@ -416,7 +425,7 @@ export function createI18n({ languages, defaultLang, debug = false, load, loadMe
 		/** 'yesterday', 'in 3 days', … */
 		relTime: (value, unit, opts = { numeric: 'auto' }) => intl(Intl.RelativeTimeFormat, lang, opts).format(value, unit),
 		collator: (opts = { sensitivity: 'base', numeric: true }) => intl(Intl.Collator, lang, opts),
-		compare: (a, b) => intl(Intl.Collator, lang, { sensitivity: 'base', numeric: true }).compare(a, b),
+		compare,
 		pluralCategory: n => intl(Intl.PluralRules, lang).select(n),
 		decimalSep: () => intl(Intl.NumberFormat, lang).formatToParts(1.1).find(p => p.type === 'decimal')?.value ?? '.',
 		/** { firstDay: 1–7 (1 = Monday), weekend: [6, 7], minimalDays } of the locale */

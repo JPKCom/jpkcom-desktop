@@ -57,6 +57,15 @@ export default {
 	tooBigText: '“{name}” is larger than {size}.',
 	readError: 'File could not be read',
 	writeError: 'Saving failed',
+	/* Windows-1252 and UTF-8 are names of text encodings and stay as they are */
+	oldEncoding: 'Read as Windows-1252',
+	oldEncodingText: '“{name}” is not UTF-8. Please check that special characters look right. The file stays as it is until you save it; it is then written as UTF-8.',
+	askConvert: 'Save “{name}” as UTF-8?',
+	askConvertText: 'The file was read as Windows-1252, and the editor writes UTF-8. Programs that expect the old encoding may then show special characters wrongly.',
+	doConvert: 'Save as UTF-8',
+	missing: 'The text is not here',
+	missingText: 'The draft had no room for the text of “{name}”. The file itself is unchanged — open it again to go on.',
+	bothKept: 'Also changed in another browser tab — both versions are open',
 	draftLabel: 'Editor draft',
 	resetHint: 'Text of all tabs, word wrap and invisible characters',
 	/* Desktop drop hint: completes shell.dropSub ('Opens {list}') */

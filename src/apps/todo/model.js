@@ -47,6 +47,34 @@ export function reorder(items, ids) {
 	return items.map((x, i) => [pos.get(x.id) ?? ids.length + i, x]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
 }
 
+/**
+ * Two browser tabs, one storage: the tasks of this window and the stored ones become one list. base:
+ * the tasks as this window last read or wrote them — it tells what changed here from what changed in
+ * the other tab. Text and tick are taken from the side that changed them (from here, when both did); a
+ * deletion counts unless the task was changed on the other side; an order changed here stays,
+ * otherwise the stored one counts. Returns copies.
+ */
+export function mergeItems(base, mine, theirs) {
+	const was = new Map(base.map(x => [x.id, x]));
+	const here = new Map(mine.map(x => [x.id, x]));
+	const there = new Map(theirs.map(x => [x.id, x]));
+	const changed = x => {
+		const b = was.get(x.id);
+		return !b || b.text !== x.text || b.done !== x.done;
+	};
+	const out = [];
+	for (const x of theirs) {
+		const m = here.get(x.id);
+		const b = was.get(x.id);
+		if (!m) {
+			if (changed(x)) out.push({ ...x });
+		} else out.push({ ...x, text: m.text !== b?.text ? m.text : x.text, done: m.done !== b?.done ? m.done : x.done });
+	}
+	for (const m of mine) if (!there.has(m.id) && changed(m)) out.push({ ...m });
+	const order = (list, other) => list.filter(x => other.has(x.id)).map(x => x.id).join();
+	return order(base, here) === order(mine, was) ? out : reorder(out, mine.map(x => x.id));
+}
+
 /** A task coming back from the trash: a new id when its old one is taken again */
 export function restoreItem(data, x) {
 	const item = cleanItem(x);

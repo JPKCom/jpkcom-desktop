@@ -41,7 +41,7 @@ No CSS: the vault has no UI of its own (the terminal shows it; the Catalog shows
 Desk.vault.available() → boolean               // WebCrypto present (secure context)
 Desk.vault.unlock(user, pass) → 'ok' | 'denied' | 'offline' | 'unsupported'
 Desk.vault.keep() → Promise<boolean>           // keep the login on this device (IndexedDB)
-Desk.vault.lock() → Promise                    // hide the bookmarks + forget a kept login
+Desk.vault.lock() → Promise                    // hide the bookmarks in every open tab + forget a kept login
 Desk.vault.forget() → Promise                  // forget a kept login only
 Desk.vault.resume() → Promise                  // reopen a kept login (runs on 'desk:ready')
 Desk.vault.user() → string | null              Desk.vault.unlocked() → boolean
@@ -56,14 +56,20 @@ Desk.vault.summary() → [{ id, name, count }]   // unlocked groups, name in the
   page = `'denied'`) → merge.
 - `resume` (on `'desk:ready'`, i.e. after session restore and deep links, §3): an invalid record, a gone file
   (changed credentials) or a file that no longer decrypts → forget; offline → stay locked. A login made in
-  the meantime wins.
+  the meantime wins, and a logout meanwhile — here or in another tab — ends it.
+- `lock` (`logout`, Settings → Reset) locks this tab, removes the kept login and then posts `'logout'` on the
+  `BroadcastChannel` `<namespace>-vault` (`store.key('vault')`): every other open tab of the installation
+  locks as well, stops a `resume` or `keep` under way (`keep()` then resolves `false`), removes a login it kept
+  itself while the message was on its way — a login kept since by another tab stays: each record carries a random
+  `id` — and passes nothing on. `forget()` and a new login over an
+  open one tell nobody. Without `BroadcastChannel` only this tab locks.
 
 ## Event
 
-`'vault:change'` `{ unlocked, user }` after every unlock, resume and lock (also as the document event
+`'vault:change'` `{ unlocked, user }` after every unlock, resume and lock, a lock from another tab included (also as the document event
 `<namespace>:vault:change`). The terminal (P9) updates its prompt (`user@host`) from it.
 `'storage:groups'` `{ id: 'vault' }` (ARCHITECTURE §11) whenever the reset row's `visible()` may have changed:
-unlock, lock, a login kept (`keep()`), found (`resume()`) or forgotten (`forget()`).
+unlock, lock (also from another tab), a login kept (`keep()`), found (`resume()`) or forgotten (`forget()`).
 
 ## Collection merge
 
@@ -94,7 +100,9 @@ closed, an open Catalog window redraws (as in the original, `eject()` + `refresh
   says so (`vault.noArgs`) and asks as usual; being `sensitive`, the terminal stores only `login` in its
   history (and so in backups) and echoes `login …`. `io.say(text, cls?)`, `io.err(text)`,
   `io.table(rows)` and `io.dim(text)` when present (else `io.say(text, 'term-dim')`). The keep question
-  ("[y/N]") is answered through `i18n.isYes()` (the `yes` pattern of each `_meta.js`).
+  ("[y/N]") is answered through `i18n.isYes()` (the `yes` pattern of each `_meta.js`). `logout` also ends a
+  kept login that is not open at the moment (started offline, file still loading) and then says
+  `vault.loggedOutKept`; "not logged in" means that nothing is kept on this device either.
 - `resetGroups: [{ id: 'vault', label: '@vault.resetLabel', hint: '@vault.resetHint', order: 85, onReset: lock, visible }]`
   (Settings → Reset; the original forgot a kept login with "reset everything"). `visible()` answers yes only while
   the vault is unlocked or a login is kept on this device (a record was found by `resume()` or written by
@@ -122,7 +130,7 @@ closed, an open Catalog window redraws (as in the original, `eject()` + `refresh
 ## i18n
 
 Namespace `vault`: `collection user pass check denied offline unsupported ok keep kept keepFail loggedOut
-notLoggedIn cmdLogin cmdLogout resetLabel resetHint` (en + de; German texts from the original).
+loggedOutKept notLoggedIn cmdLogin cmdLogout resetLabel resetHint` (en + de; German texts from the original).
 
 ## `tools/seal-vault.mjs`
 

@@ -143,7 +143,7 @@ function consentRows() {
 
 const picked = new Set();
 let resetAsk = false;
-let askFresh = false;   // the question just appeared: it takes the focus and scrolls into view
+let askFresh = false;   // the question just appeared: its Cancel takes the focus, it scrolls into view
 let asked = null;       // the ids of the groups shown when the question was asked
 
 function stateText(g) {
@@ -212,6 +212,10 @@ async function runReset() {
 	restart();
 }
 
+/* The focus goes from "Reset …" to the question and back while the key may still be held down
+   (auto-repeat): that neither answers the question nor asks it again */
+const noRepeat = e => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
+
 function resetRows() {
 	const groups = shownGroups();
 	const all = groups.length > 0 && groups.every(g => picked.has(g.id));
@@ -230,7 +234,7 @@ function resetRows() {
 			return toggle(`rs-${g.id}`, g.label, hint && state ? t('settings.hintState', { hint, state }) : hint ?? state,
 				picked.has(g.id), on => pick(g.id, on), true);
 		}),
-		h('div', { class: 'set-actions' },
+		h('div', { class: 'set-actions', onkeydown: noRepeat },
 			button('rs-all', t(all ? 'settings.resetNone' : 'settings.resetAll'), () => {
 				if (all) picked.clear();
 				else groups.forEach(g => picked.add(g.id));
@@ -238,7 +242,7 @@ function resetRows() {
 				redraw();
 			}),
 			button({ key: 'rs-go', label: '@settings.resetGo', danger: true, disabled: !picked.size || resetAsk, run: () => { resetAsk = true; askFresh = true; asked = groups.map(g => g.id); redraw(); } })),
-		...(resetAsk && picked.size ? [h('div', { class: 'set-confirm', role: 'alert' },
+		...(resetAsk && picked.size ? [h('div', { class: 'set-confirm', role: 'alert', onkeydown: noRepeat },
 			h('p', { text: all ? t('settings.resetAskAll') : t('settings.resetAsk', { names: Desk.i18n.list(names) }) }),
 			h('div', { class: 'set-actions' },
 				button('rs-cancel', t('core.cancel'), () => { resetAsk = false; redraw(); }),
@@ -340,8 +344,9 @@ function renderSettings() {
 		root.replaceChildren(side, main);
 		main.scrollTop = scroll;
 
-		/* Keep the keyboard where it was after a change redrew the pane; a new question takes it */
-		const ask = root.querySelector('[data-key="rs-do"]');
+		/* Keep the keyboard where it was after a change redrew the pane; a new question takes it —
+		   on Cancel, as Desk.dialog.confirm({ danger }) does */
+		const ask = root.querySelector('[data-key="rs-cancel"]');
 		if (ask && askFresh) {
 			askFresh = false;
 			ask.focus({ preventScroll: true });
@@ -349,7 +354,7 @@ function renderSettings() {
 			const over = ask.closest('.set-confirm').getBoundingClientRect().bottom - main.getBoundingClientRect().bottom;
 			if (over > 0) main.scrollTop += over + 16;
 		} else if (keep) {
-			root.querySelector(keep)?.focus({ preventScroll: true });
+			(root.querySelector(keep) ?? (key === 'rs-cancel' ? root.querySelector('[data-key="rs-go"]') : null))?.focus({ preventScroll: true });
 		}
 	};
 

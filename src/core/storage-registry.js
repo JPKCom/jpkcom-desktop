@@ -165,16 +165,31 @@ export function inspect(doc) {
 	return { ok: true, created, entries, unknown };
 }
 
-/** Writes inspected entries. Returns false when the storage ran full (partially written). */
+/**
+ * Writes inspected entries, all or none: false when the storage cannot take them (full, blocked), the
+ * stored values are the ones from before then. The values that shrink go first, so whatever fits in the
+ * end also fits on the way; undone in reverse, every step back is a state that was stored a moment ago.
+ */
 export function restore(entries) {
-	let ok = true;
+	const writes = [];
 	for (const { name, value } of entries) {
 		const k = keys.get(name);
 		if (!k) continue;
-		ok = (k.type === 'text' ? store.set(name, value) : store.setJson(name, value)) && ok;
+		const text = k.type === 'text' ? String(value) : JSON.stringify(value);
+		const old = store.get(name);
+		if (text !== old) writes.push({ name, text, old, grows: text.length - (old?.length ?? 0) });
+	}
+	writes.sort((a, b) => a.grows - b.grows);
+	const failed = writes.findIndex(w => !store.set(w.name, w.text));
+	if (failed >= 0) {
+		for (const { name, old } of writes.slice(0, failed).reverse()) {
+			if (old === null) store.remove(name);
+			else if (!store.set(name, old)) console.error(`[storage] '${name}' could not be set back after a failed restore`);
+		}
+		return false;
 	}
 	emit('storage:restore', { names: entries.map(e => e.name) });
-	return ok;
+	return true;
 }
 
 /** Removes the keys of the given reset groups (hidden ones too) and runs their onReset hooks. */

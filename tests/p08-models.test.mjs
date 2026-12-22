@@ -8,8 +8,8 @@ import {
 	cleanDraft, cleanDoc, draftChars, countLines, countWords, countChars, lineCol, escapeRe, pattern, findMatches,
 	replacement, isBinary, WS_RE, WS_CLASS, DEFAULTS
 } from '../src/apps/editor/model.js';
-import { cleanNotes, titleOf, previewOf, search, dropEmpty, restoreNote } from '../src/apps/notes/model.js';
-import { cleanTodos, visible, counts, moveItem, reorder, restoreItem, MAX_TEXT } from '../src/apps/todo/model.js';
+import { cleanNotes, titleOf, previewOf, search, dropEmpty, restoreNote, mergeNotes } from '../src/apps/notes/model.js';
+import { cleanTodos, visible, counts, moveItem, reorder, restoreItem, mergeItems, MAX_TEXT } from '../src/apps/todo/model.js';
 
 /* ---------- Kit ---------- */
 
@@ -179,6 +179,35 @@ test('notes: a restored note becomes current, a taken id is replaced', () => {
 
 /* ---------- Tasks ---------- */
 
+test('notes: two tabs merge note by note — the newer edit of each, deletions made elsewhere, new notes of both', () => {
+	const note = (id, text, modified) => ({ id, text, created: 1, modified });
+	const texts = list => Object.fromEntries(list.map(n => [n.id, n.text]));
+	const base = [note('a', 'A', 10), note('b', 'B', 10), note('c', 'C', 10), note('d', 'D', 10)];
+	/* here: a edited, d deleted, e new — there: b edited, c deleted, f new */
+	const mine = [note('a', 'A here', 20), note('b', 'B', 10), note('c', 'C', 10), note('e', 'E', 21)];
+	const theirs = [note('a', 'A', 10), note('b', 'B there', 22), note('d', 'D', 10), note('f', 'F', 23)];
+	assert.deepEqual(texts(mergeNotes(base, mine, theirs)), { a: 'A here', b: 'B there', f: 'F', e: 'E' });
+
+	/* both changed the same note: the newer one */
+	assert.deepEqual(texts(mergeNotes([note('a', 'A', 10)], [note('a', 'here', 20)], [note('a', 'there', 21)])), { a: 'there' });
+	assert.deepEqual(texts(mergeNotes([note('a', 'A', 10)], [note('a', 'here', 22)], [note('a', 'there', 21)])), { a: 'here' });
+	/* unchanged here: the stored one, also when it is older (a restored backup) */
+	assert.deepEqual(texts(mergeNotes([note('a', 'A', 10)], [note('a', 'A', 10)], [note('a', 'old', 5)])), { a: 'old' });
+	/* an edit outlives a deletion in the other tab, whichever side deleted */
+	assert.deepEqual(texts(mergeNotes([note('a', 'A', 10)], [note('a', 'edited', 20)], [])), { a: 'edited' });
+	assert.deepEqual(texts(mergeNotes([note('a', 'A', 10)], [], [note('a', 'edited', 20)])), { a: 'edited' });
+
+	/* an empty note goes when another window moves on — not from under the one that shows it */
+	const blank = [note('a', '', 10)];
+	assert.deepEqual(mergeNotes(blank, blank, []), []);
+	assert.deepEqual(texts(mergeNotes(blank, blank, [], 'a')), { a: '' });
+	assert.deepEqual(mergeNotes(base, base, [], 'a'), [], 'a note with text stays deleted');
+
+	/* the result shares no objects with the inputs: later edits must not change the base */
+	const out = mergeNotes(base, mine, theirs);
+	assert.ok(out.every(n => ![...base, ...mine, ...theirs].includes(n)));
+});
+
 test('todo: cleanTodos validates items and the filter', () => {
 	assert.equal(cleanTodos(null), null);
 	const v = cleanTodos({
@@ -215,6 +244,23 @@ test('todo: filters, counts, moving, reordering, restoring', () => {
 	assert.equal(r.items.length, 4);
 	assert.notEqual(r.items[3].id, 'a');
 	assert.equal(restoreItem({ items, filter: 'all' }, { id: 'q', text: 'x' }), null);
+});
+
+test('todo: two tabs merge task by task — text and tick each, order, deletions, new tasks of both', () => {
+	const item = (id, text = id, done = false) => ({ id, text, done, created: 1 });
+	const ids = list => list.map(x => x.id);
+	const base = [item('a'), item('b'), item('c'), item('d')];
+	/* here: a renamed, d deleted, e new — there: a ticked, b deleted, f new */
+	const out = mergeItems(base, [item('a', 'A here'), item('b'), item('c'), item('e')], [item('a', 'a', true), item('c'), item('d'), item('f')]);
+	assert.deepEqual(ids(out), ['a', 'c', 'f', 'e']);
+	assert.deepEqual(out[0], item('a', 'A here', true));
+	/* an edit outlives a deletion in the other tab, whichever side deleted */
+	assert.deepEqual(mergeItems([item('a')], [item('a', 'edited')], []), [item('a', 'edited')]);
+	assert.deepEqual(mergeItems([item('a')], [], [item('a', 'edited')]), [item('a', 'edited')]);
+	/* the order moved here stays, otherwise the stored one counts */
+	assert.deepEqual(ids(mergeItems(base, [base[1], base[0], base[2], base[3]], [...base, item('f')])), ['b', 'a', 'c', 'd', 'f']);
+	assert.deepEqual(ids(mergeItems(base, base, [base[3], base[0], base[1], base[2]])), ['d', 'a', 'b', 'c']);
+	assert.ok(out.every(x => !base.includes(x)));
 });
 
 test('todo: the window code is loaded on demand — the descriptor never imports window.js statically', () => {

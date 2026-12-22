@@ -82,7 +82,8 @@ motif goes again on `'module:failed'` of that module; an active one falls back t
 stored choice is kept), `unregister(id) → boolean` (module motifs only), `set(value) → boolean`, `get()`, `menuItems()` (radio
 items for a context menu), `motifs() → [{ id, name }]`, `keyOf(value)`, `open()`.
 
-**`backup`**: `download()`, `snapshot()`, `open()`. **`trash`**: `add(type, title, data) → boolean`,
+**`backup`**: `download()`, `snapshot()`, `open()`. **`trash`**: `add(type, title, data) → boolean`
+(`false`: the item could not be stored and is not in the bin — the caller keeps it and says so),
 `count()`, `list()`, `putBack(id) → Promise<boolean>`, `purge(id)`, `empty()`, `askEmpty() → Promise` (opens the
 window and asks once its content is there; resolves when the question is answered), `open()`. **`about`**, **`help`**: `open()`. **`install`**: `state`
 (`'installed' | 'offer' | 'share' | 'menu' | 'off'`), `enabled`, `run()`.
@@ -117,7 +118,7 @@ Built-in sections and rows (`order`):
 | `dock` (30) | `icons` 10 (`desktop.setHidden/hidden/enabled`), `docksize` 20 (`dock.size/setSize/sizes`), `magnify` 30 (`dock.magnify/setMagnify`), `dockreset` 40 (`dock.reset`, `dock.isCustom`) |
 | `online` (40) | `consent` 10 — one switch per `consent.list()` service; intro text only when the section has rows; hidden when empty |
 | `data` (50) | `storage` 10 (`store.usage()` + `fmtBytes`), `backup` 20, `trash` 30 |
-| `reset` (90) | `reset` 10 — every group `storage.resetGroups()` shows now, with its state (a group with `visible()` that answers no and holds no data has no row, ARCHITECTURE §14); "Select all" and the confirmation cover only the shown groups, a pick whose group went hidden is dropped, and an open confirmation closes whenever the shown groups change (it never turns a confirmed part into everything, or the reverse); "Reset everything" (every shown group picked) resets every registered group, hidden ones included, removes every key of this desktop (`store.names()`: never the keys of another installation whose namespace starts with this one, ARCHITECTURE §14 "Whose keys"; a leftover of a removed module named `<x>-<declared name>` makes `<ns>-<x>` look like one, so it and the other `<x>-…` leftovers stay — §14 limit 4) and calls `vault.forget?.()` — its confirmation names no group |
+| `reset` (90) | `reset` 10 — every group `storage.resetGroups()` shows now, with its state (a group with `visible()` that answers no and holds no data has no row, ARCHITECTURE §14); "Select all" and the confirmation cover only the shown groups, a pick whose group went hidden is dropped, the confirmation focuses Cancel, and a key still held down (auto-repeat) neither answers it nor asks again, and it closes whenever the shown groups change (it never turns a confirmed part into everything, or the reverse); "Reset everything" (every shown group picked) resets every registered group, hidden ones included, removes every key of this desktop (`store.names()`: never the keys of another installation whose namespace starts with this one, ARCHITECTURE §14 "Whose keys"; a leftover of a removed module named `<x>-<declared name>` makes `<ns>-<x>` look like one, so it and the other `<x>-…` leftovers stay — §14 limit 4) and calls `vault.forget?.()` — its confirmation names no group |
 
 Rows whose service is missing are left out, so the section list follows what is loaded.
 
@@ -141,7 +142,9 @@ Listened to: `store:change`, `storage:reset`, `storage:groups`, `consent:change`
 `[{ id, from, to, dir, name }]`, `.images` `[{ id, src, name, credit, tone }]` (src: a path on this site;
 tone: `'light'` for a light picture — see "Wallpaper tone" below; default `'dark'`),
 `.reducedEffects` (`'auto' | 'on' | 'off'`); `trash.days`, `trash.max`; `backup.format`,
-`.filePrefix`, `.maxBytes` (`trash.*` and `backup.*` are validated by the core's `validateConfig()`; the
+`.filePrefix`, `.maxBytes` (largest file the import accepts; the default takes every backup the desktop can write.
+A download that would be larger is written without line breaks; one still above the limit is saved and an alert says
+that it cannot be restored here) (`trash.*` and `backup.*` are validated by the core's `validateConfig()`; the
 panels read them as they are); `about.rows` (array of `{ label, value }` or a language map of such arrays —
 **replaces** the automatic rows system/apps/languages (named in the current language, `displayName(code, lang)`)/licence; a value is a text or an array of parts,
 texts and `{ text, lang?, abbr? }` — `[{ text: 'HTML', abbr: 'Hypertext Markup Language' }, ', ',
@@ -214,6 +217,10 @@ the id in `config.wallpaper.motifs`.
   Backup summaries are built per reset group (counts from `count()`, otherwise the key labels).
 - **Old backups**: files of the original (keys `jpkdesk-…`) are imported — the prefix is stripped when the
   stripped name is a known key. Keys this desktop does not know are left out and mentioned in the preview.
+- **Restoring is all or nothing**: the values are written while the windows are open (`storage.restore()`). When
+  they do not fit, the old ones are back, the windows stay and the backup window shows the error. Otherwise the
+  windows close — what the apps write while closing is overwritten once more — and the desktop restarts.
+- **Putting back** an item its app cannot store (full storage) leaves it in the bin and says so (alert sheet).
 - **Trash emptying asks with a core sheet** (`Desk.dialog.confirm`, ARCHITECTURE §23) instead of an inline
   box; focus after put back/delete moves to the neighbouring item. Items of types no module declares
   right now stay (put back disabled) instead of being dropped; the bin redraws on `module:loaded` and

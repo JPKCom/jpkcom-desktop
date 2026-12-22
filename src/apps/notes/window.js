@@ -2,11 +2,15 @@
 
    The list of notes beside the text of the current one (index.js has the
    descriptor, the storage key and the trash type). win.state.notes is the
-   open window's handle: the trash restores through it. */
+   open window's handle: the trash restores through it.
+
+   Several browser tabs may show the notes at once. Each window keeps its own
+   selected note; what another tab stored is merged note by note (model.js
+   mergeNotes()), when its 'storage' event arrives and before every write. */
 
 import Desk from '../../core/api.js';
 import { labels, winButton, mod, hasSheet, newId } from '../kit.js';
-import { titleOf, previewOf, search as searchNotes, dropEmpty as withoutEmpty } from './model.js';
+import { titleOf, previewOf, search as searchNotes, dropEmpty as withoutEmpty, mergeNotes } from './model.js';
 import { KEY, load } from './index.js';
 
 const { h, t, i18n, store } = Desk;
@@ -23,6 +27,10 @@ function shortDate(ms) {
 
 function mount(win, body) {
 	let data = load();
+	/* The stored notes as this window last read or wrote them, and the raw value */
+	let base = load().notes;
+	let seen = store.get(KEY);
+	let shown = null;   // id of the note in the text field: what is typed goes there and nowhere else
 	let query = '';
 	let saved = true;
 	const lb = labels();
@@ -50,21 +58,27 @@ function mount(win, body) {
 
 	const byId = id => data.notes.find(n => n.id === id);
 	const persist = Desk.dom.debounce(() => {
+		/* Another tab wrote meanwhile (its event may still be on the way) */
+		if (store.get(KEY) !== seen) takeIn();
 		saved = store.setJson(KEY, data);
+		if (saved) {
+			base = data.notes.map(n => ({ ...n }));
+			seen = store.get(KEY);
+		}
 		renderMeta();
 	}, 300);
 
 	/* ---------- Drawing ---------- */
 
 	function renderList() {
-		const shown = searchNotes(data.notes, query);
-		list.replaceChildren(...shown.map(n => h('li', {},
+		const found = searchNotes(data.notes, query);
+		list.replaceChildren(...found.map(n => h('li', {},
 			h('button', { type: 'button', class: 'notes-item', dataset: { id: n.id }, 'aria-current': n.id === data.current ? 'true' : null },
 				h('span', { class: 'notes-title', text: noteTitle(n) }),
 				h('span', { class: 'notes-sub' },
 					h('span', { class: 'notes-date', text: shortDate(n.modified) }),
 					h('span', { class: 'notes-preview', text: notePreview(n) }))))));
-		if (!shown.length) list.append(h('li', { class: 'notes-empty', text: t(query ? 'notes.noResults' : 'notes.empty') }));
+		if (!found.length) list.append(h('li', { class: 'notes-empty', text: t(query ? 'notes.noResults' : 'notes.empty') }));
 	}
 
 	function renderMeta() {
@@ -77,7 +91,18 @@ function mount(win, body) {
 
 	function renderEditor() {
 		const n = byId(data.current);
-		ta.value = n ? n.text : '';
+		const text = n ? n.text : '';
+		if (ta.value !== text) {
+			/* Written on in another tab while the cursor is in the field: it stays where it was */
+			const keep = n && n.id === shown && document.activeElement === ta;
+			const { selectionStart, selectionEnd, scrollTop } = ta;
+			ta.value = text;
+			if (keep) {
+				ta.setSelectionRange(selectionStart, selectionEnd);
+				ta.scrollTop = scrollTop;
+			}
+		}
+		shown = n?.id ?? null;
 		renderMeta();
 	}
 
@@ -115,26 +140,43 @@ function mount(win, body) {
 		ta.focus();
 	}
 
-	/* Into the trash, no question asked — it can be put back from there */
-	function remove() {
-		const n = byId(data.current);
-		if (!n) return;
-		if (n.text.trim()) Desk.toTrash('note', noteTitle(n), { ...n });
-		data.notes = data.notes.filter(x => x !== n);
+	/* The shown note is gone: the newest one takes its place */
+	function showNewest() {
 		data.current = searchNotes(data.notes, '')[0]?.id ?? null;
 		root.classList.remove('is-detail');
+	}
+
+	function drop(id) {
+		data.notes = data.notes.filter(x => x.id !== id);
+		if (data.current === id) showNewest();
 		renderList();
 		renderEditor();
 		persist();
 	}
 
+	/* Into the trash, no question asked — it can be put back from there. When the trash cannot
+	   store it, the note stays, unless the user wants it gone for good */
+	async function remove() {
+		const n = byId(data.current);
+		if (!n) return;
+		if (!n.text.trim() || Desk.toTrash('note', noteTitle(n), { ...n })) {
+			drop(n.id);
+			return;
+		}
+		const ok = await Desk.dialog.confirm(win, { title: t('kit.trashFull'), text: t('kit.trashFullText', { n: 1 }), ok: t('kit.deleteForGood'), danger: true });
+		if (!ok) return;
+		const inList = list.contains(document.activeElement);
+		drop(n.id);
+		if (inList) (list.querySelector('[aria-current="true"]') ?? search).focus({ preventScroll: true });
+	}
+
 	ta.addEventListener('input', () => {
-		let n = byId(data.current);
+		let n = byId(shown);
 		if (!n) {
 			const now = Date.now();
 			n = { id: newId(), text: '', created: now, modified: now };
 			data.notes.push(n);
-			data.current = n.id;
+			data.current = shown = n.id;
 		}
 		n.text = ta.value;
 		n.modified = Date.now();
@@ -188,19 +230,39 @@ function mount(win, body) {
 
 	/* ---------- Other tabs, backups, the trash ---------- */
 
-	function reload(id) {
-		persist.cancel();
-		data = load();
-		saved = true;
-		if (id && byId(id)) data.current = id;
+	/* What another tab stored comes in note by note; what is not written yet here stays. This
+	   window keeps showing its note, with the text of the other tab when that is the newer one */
+	function takeIn() {
+		const theirs = load().notes;
+		data.notes = mergeNotes(base, data.notes, theirs, shown);
+		base = theirs;
+		seen = store.get(KEY);
+		if (!byId(data.current)) showNewest();
 		renderList();
-		/* Typing goes on undisturbed: the text is only replaced when the field is not in use */
-		if (document.activeElement !== ta || !byId(data.current)) renderEditor();
-		else renderMeta();
+		renderEditor();
 	}
 
+	/* A backup or a reset replaced everything */
+	function reload() {
+		persist.cancel();
+		data = load();
+		base = load().notes;
+		seen = store.get(KEY);
+		saved = true;
+		renderList();
+		renderEditor();
+	}
+
+	/* Leaving the page does not wait for the pause in typing (flush() writes only what is pending) */
+	const leave = () => persist.flush();
+	const hidden = () => { if (document.hidden) leave(); };
+	addEventListener('pagehide', leave);
+	document.addEventListener('visibilitychange', hidden);
+
 	const offStore = Desk.on('store:change', ({ name, external } = {}) => {
-		if (name === KEY && external) reload();
+		if (name !== KEY || !external) return;
+		takeIn();
+		if (!saved) persist();   // the storage was full: perhaps there is room now
 	});
 	const offRestore = Desk.on('storage:restore', ({ names } = {}) => {
 		if (names?.includes(KEY)) reload();
@@ -215,13 +277,18 @@ function mount(win, body) {
 		   in the last few hundred milliseconds gets lost */
 		flush: () => persist.flush(),
 		reload(id) {
-			reload(id);
-			if (id) renderEditor();
+			takeIn();
+			if (!byId(id)) return;
+			data.current = id;
+			renderList();
+			renderEditor();
 		},
 		off() {
 			offStore();
 			offRestore();
 			offReset();
+			removeEventListener('pagehide', leave);
+			document.removeEventListener('visibilitychange', hidden);
 		},
 		menu: () => [
 			{ label: t('notes.newNote'), run: create },

@@ -158,8 +158,10 @@ docs/          architecture, package documentation, deployment guide, server con
 ```
 
 The rule: **`site/` is yours, `src/` is the project.** Changing `site/` (and `locales/` for a new
-language) adapts the desktop. If you keep `src/` unchanged, you can update by replacing it. `index.html` links `site/theme.css`: when you update an existing site, copy
-that file into your `site/` (an empty file is fine) and do not delete it.
+language) adapts the desktop. If you keep `src/` unchanged, an update means replacing the project's files and
+keeping `site/` — `src/` alone is not enough, `sw.js`, `locales/` and `tools/` belong to the same version:
+[docs/deploy.md → Updating to a new version](docs/deploy.md#14-updating-to-a-new-version). `index.html`
+links `site/theme.css`: keep that file in your `site/` (an empty one is fine).
 
 ## Configuration and content
 

@@ -2,10 +2,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { zoneAt, cleanEdge } from '../src/wm/snap.js';
 import { cleanTileMenu } from '../src/wm/tilemenu.js';
 import { cleanOverview, overviewGrid, overviewMove } from '../src/wm/overview.js';
+import { shownRect, resizedRect } from '../src/wm/wm.js';
 import { readSession, entryOf, validSession, validKeep, MAX_STATE, cleanSession, topmost } from '../src/wm/session.js';
 
 /* ---------- snap ---------- */
@@ -34,6 +36,44 @@ test('snap: cleanEdge accepts [mouse, touch] and falls back otherwise', () => {
 	assert.deepEqual(cleanEdge([-1, 5], m => warns.push(m)), [8, 18]);
 	assert.deepEqual(cleanEdge('8', m => warns.push(m)), [8, 18]);
 	assert.equal(warns.length, 3);
+});
+
+/* ---------- geometry ---------- */
+
+test('geometry: shownRect limits only what is shown — the wanted rectangle stays untouched', () => {
+	const wanted = Object.freeze({ x: 449, y: 90, w: 900, h: 560 });
+	assert.deepEqual(shownRect(wanted, { w: 1600, h: 900 }), { ...wanted }, 'room enough: as wanted');
+	assert.deepEqual(shownRect(wanted, { w: 800, h: 900 }), { x: 449, y: 90, w: 800, h: 560 });
+	assert.deepEqual(shownRect(wanted, { w: 420, h: 900 }), { x: 320, y: 90, w: 420, h: 560 }, 'the title bar stays within reach');
+	assert.deepEqual(shownRect(wanted, { w: 1600, h: 500, free: 420 }), { x: 449, y: 90, w: 900, h: 420 }, 'taller than the workspace: the height above the dock');
+	assert.deepEqual(shownRect({ x: -900, y: -50, w: 600, h: 300 }, { w: 1000, h: 700 }), { x: -500, y: 0, w: 600, h: 300 });
+	assert.deepEqual(shownRect({ x: 10, y: 5000, w: 600, h: 300 }, { w: 1000, h: 700 }), { x: 10, y: 660, w: 600, h: 300 });
+	const calc = Object.freeze({ x: 490, y: 172, w: 300, h: 470 });
+	assert.deepEqual(shownRect(calc, { w: 1280, h: 768, free: 690 }, true), { ...calc }, 'fixed windows keep their size');
+	assert.deepEqual(shownRect(calc, { w: 200, h: 768, free: 690 }, true), { x: 100, y: 172, w: 300, h: 470 });
+	assert.deepEqual(shownRect(calc, { w: 1280, h: 370, free: 290 }, true), { x: 490, y: 0, w: 300, h: 290 }, 'taller than the space above the dock: all of it');
+	assert.deepEqual(shownRect(calc, { w: 1280, h: 500, free: 420 }, true), { x: 490, y: 0, w: 300, h: 420 }, 'nothing below the dock, it cannot be made smaller');
+});
+
+test('geometry: resizedRect — the opposite edge stays, limits at the workspace and the minimum size', () => {
+	const ws = { w: 1000, h: 700 };
+	const min = [280, 180];
+	const r = { x: 200, y: 100, w: 400, h: 300 };
+	assert.deepEqual(resizedRect(r, 'e', 50, 99, ws, min), { x: 200, y: 100, w: 450, h: 300 });
+	assert.deepEqual(resizedRect(r, 'e', 5000, 0, ws, min), { x: 200, y: 100, w: 800, h: 300 }, 'up to the edge of the workspace');
+	assert.deepEqual(resizedRect(r, 'se', -5000, -5000, ws, min), { x: 200, y: 100, w: 280, h: 180 });
+	assert.deepEqual(resizedRect(r, 'nw', -50, -40, ws, min), { x: 150, y: 60, w: 450, h: 340 });
+	assert.deepEqual(resizedRect(r, 'nw', 5000, 5000, ws, min), { x: 320, y: 220, w: 280, h: 180 });
+	/* partly outside: never larger than the workspace shows, and what is pulled follows the pointer */
+	const out = resizedRect({ x: 700, y: 400, w: 600, h: 600 }, 'nw', -700, -400, ws, min);
+	assert.deepEqual(out, { x: 0, y: 0, w: 1000, h: 700 });
+	assert.deepEqual(resizedRect({ x: -200, y: 0, w: 900, h: 300 }, 'e', 300, 0, ws, min), { x: 0, y: 0, w: 1000, h: 300 });
+	for (const dir of ['n', 'e', 's', 'w', 'ne', 'nw', 'se', 'sw']) assert.deepEqual(resizedRect(r, dir, 0, 0, ws, min), r, dir);
+});
+
+test('spinner: no animation runs behind a loaded page', () => {
+	const css = readFileSync(new URL('../src/wm/wm.css', import.meta.url), 'utf8');
+	assert.match(css, /&\.is-done \{[^{}]*&::after \{\s*animation: none;/);
 });
 
 /* ---------- tile menu ---------- */
@@ -223,6 +263,13 @@ test('session: a throwing lookup or accept never breaks reading', () => {
 		}
 	}));
 	assert.deepEqual(s.list.map(w => [w.app.id, w.url]), [['about', null]]);
+});
+
+test('session: a rectangle larger than the browser window is read back as stored', () => {
+	const rect = { x: 900, y: 300, w: 1800, h: 1100 };
+	const entry = entryOf({ app: { id: 'notes' }, rect, layout: null, min: false });
+	assert.deepEqual(entry.rect, rect);
+	assert.deepEqual(readSession({ v: 1, wins: [entry] }, ctx()).list[0].rect, rect);
 });
 
 test('session: entryOf rounds the rectangle and caps the state', () => {

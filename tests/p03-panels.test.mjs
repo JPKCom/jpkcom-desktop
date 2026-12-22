@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
 	luminance, contrast, onAccent, accentRing, gradientCss, cleanWallpaper, wallpaperKey, cleanTrash, trashId, ITEM_ID,
-	dateStamp, mergeById, DIRS, LEGACY_MOTIFS, brightest, wallpaperTone
+	dateStamp, backupText, mergeById, DIRS, LEGACY_MOTIFS, brightest, wallpaperTone
 } from '../src/panels/pure.js';
 import {
 	copyrightYears, legacyBackup, summarize, groupState, splitAt, nameParts, rowParts, sameIds, keptPicks, resetPlan, backupRows
@@ -13,9 +13,25 @@ import {
 import { BUILTIN_MOTIFS, checkMotif } from '../src/wallpapers/index.js';
 import { DEFAULTS } from '../src/core/config.js';
 import { ownCaches, cachesToForget, sweepLegacy, scheduleSweep } from '../src/panels/install.js';
+import { trashService as trash } from '../src/panels/trash.js';
+import { storage } from '../src/core/storage-registry.js';
 import { rowText } from '../src/panels/help.js';
 import enHelp from '../locales/en/help.js';
 import deHelp from '../locales/de/help.js';
+
+/* A Storage stand-in (the shared store reads globalThis.localStorage lazily); full = every write fails */
+const memory = new Map();
+let full = false;
+globalThis.localStorage = {
+	get length() { return memory.size; },
+	key: i => [...memory.keys()][i] ?? null,
+	getItem: k => memory.get(k) ?? null,
+	setItem(k, v) {
+		if (full) throw new Error('QuotaExceededError');
+		memory.set(k, String(v));
+	},
+	removeItem: k => memory.delete(k)
+};
 
 /* ---------- Colour ---------- */
 
@@ -151,6 +167,26 @@ test('trash: days and max come from the config', () => {
 	assert.deepEqual(cleanTrash({ items: 'no' }, { now: NOW }), { items: [] });
 });
 
+test('trash: add() answers false and takes nothing in when the item could not be stored', () => {
+	storage.registerTrash('demo-item', { restore: () => true }, 'trash-demo');
+	const stored = () => JSON.parse(memory.get('jpkdesk-trash') ?? '{"items":[]}').items.map(x => x.title);
+	try {
+		assert.equal(trash.add('demo-item', 'one', { a: 1 }), true);
+		assert.deepEqual(stored(), ['one']);
+		full = true;
+		assert.equal(trash.add('demo-item', 'two', { a: 2 }), false);
+		assert.deepEqual(trash.list().map(x => x.title), ['one'], 'the bin shows what is stored');
+		full = false;
+		assert.equal(trash.add('demo-item', 'three', { a: 3 }), true);
+		assert.deepEqual(stored(), ['one', 'three']);
+	} finally {
+		full = false;
+		trash.empty();
+		memory.clear();
+		storage.removeModule('trash-demo');
+	}
+});
+
 test('trash: item ids are short and storage-safe', () => {
 	assert.match(trashId(NOW, 0.123456789), ITEM_ID);
 	assert.match(trashId(NOW, 0), ITEM_ID);
@@ -184,6 +220,21 @@ test('backup: documents of the original desktop lose their key prefix', () => {
 
 test('backup: file date stamp', () => {
 	assert.equal(dateStamp(new Date(2026, 0, 5, 23, 59)), '2026-01-05');
+});
+
+test('backup: the default import limit takes every file the desktop can write', () => {
+	const max = DEFAULTS.backup.maxBytes;
+	const bytes = text => new TextEncoder().encode(text).length;
+	/* a browser keeps 5 Mi characters per origin; each takes up to 3 bytes in UTF-8 */
+	const full = { format: 'x', data: { editor: { tabs: [{ id: 'a', text: '\u4e2d'.repeat(5 * 1024 * 1024) }] } } };
+	const big = backupText(full, max);
+	assert.ok(big.size <= max, `${big.size} <= ${max}`);
+	assert.equal(big.size, bytes(big.text));
+	/* readable with line breaks and tabs … */
+	const small = backupText({ a: { b: 1 } }, max);
+	assert.equal(small.text, '{\n\t"a": {\n\t\t"b": 1\n\t}\n}');
+	/* … unless these alone would take it past the limit */
+	assert.deepEqual(backupText({ list: [1, 2, 3] }, 20), { text: '{"list":[1,2,3]}', size: 16 });
 });
 
 test('backup: summaries per group (current state and import preview)', () => {

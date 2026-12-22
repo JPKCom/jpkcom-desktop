@@ -18,5 +18,7 @@ export default {
 	unknown: { one: 'One entry this desktop does not know is left out.', other: '{n} entries this desktop does not know are left out.' },
 	tooBig: 'The file is larger than {size}.',
 	invalid: 'This is not a valid {name} backup.',
-	full: 'Not enough browser storage — the backup was not fully restored.'
+	full: 'Not enough browser storage — the backup was not restored, nothing has changed.',
+	overLimit: 'This backup is too large to restore here',
+	overLimitText: 'The file was saved. It has {size}, this desktop accepts {max} at most — do not delete your data here relying on it.'
 };

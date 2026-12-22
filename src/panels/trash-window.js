@@ -22,6 +22,12 @@ function when(ms) {
 		: Desk.i18n.fmtDate(d, { day: 'numeric', month: 'short' });
 }
 
+/* The app could not take it (its storage is full): the item stays here, visibly */
+async function back(win, id) {
+	if (await putBack(id) || !current().some(x => x.id === id)) return;
+	await Desk.dialog.alert(win, { title: t('trash.notBack'), text: t('trash.notBackText') });
+}
+
 function renderTrash(win) {
 	const root = h('div', { class: 'panel trash-panel' });
 
@@ -56,7 +62,7 @@ function renderTrash(win) {
 						type: 'button', class: 'btn trash-back', text: t('trash.putBack'),
 						'aria-label': t('trash.putBackItem', { name }), disabled: !type,
 						title: type ? null : t('trash.noType'),
-						onclick: () => putBack(x.id)
+						onclick: () => back(win, x.id)
 					}),
 					h('button', {
 						type: 'button', class: 'win-btn trash-purge', 'aria-label': t('trash.purgeItem', { name }), title: t('trash.purge'),

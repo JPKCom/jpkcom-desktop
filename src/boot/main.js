@@ -20,7 +20,10 @@
 
    The boot cover (html[data-boot=pending], set by theme.js) belongs to the
    shell's power service, which replaces it with the boot screen on
-   'desk:ready'. Without that service, or when the boot fails, it goes here. */
+   'desk:ready'. Without that service, or when the boot fails, it goes here.
+
+   How far the start came goes to theme.js as window event 'desk-start' (detail: 'running',
+   'ready' or 'failed'): its notice also covers the case that this file never runs. */
 
 import { config } from '../core/config.js';
 import { initEnv, asset, ROOT } from '../core/env.js';
@@ -36,6 +39,8 @@ import { cleanIconSet, MAX_SET_BYTES } from '../core/icon-sets.js';
 
 /* Required parts of the desktop, each a descriptor at src/<part>/index.js */
 const CORE_PARTS = ['wm', 'shell', 'panels'];
+/* … and the ones without which there is nothing to use: no windows, no menu bar and Dock */
+const VITAL_PARTS = ['wm', 'shell'];
 
 async function loadSiteData() {
 	try {
@@ -96,6 +101,7 @@ function applyIconReplace() {
 
 /* The pre-paint cover must never stay: removed when nobody shows a boot screen, at the latest after a while */
 const uncover = () => delete document.documentElement.dataset.boot;
+const report = detail => window.dispatchEvent(new CustomEvent('desk-start', { detail }));
 const coverTimer = setTimeout(uncover, Math.max(10000, config.boot.ms * 4));
 
 async function boot() {
@@ -121,11 +127,16 @@ async function boot() {
 	document.body.classList.add('is-ready');
 	emit('desk:ready', {});
 	if (!hasService('power')) uncover();
+	report(VITAL_PARTS.every(id => modules.isLoaded(id)) ? 'ready' : 'failed');
 }
 
 boot().catch(err => {
 	console.error('[desktop] boot failed:', err);
 	uncover();
+	report('failed');
 }).finally(() => {
 	if (!document.documentElement.dataset.boot) clearTimeout(coverTimer);
 });
+
+/* Last: an error in the lines above leaves the start unreported, and theme.js says so */
+report('running');

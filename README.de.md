@@ -170,9 +170,11 @@ docs/          Architektur, Paketdokumentation, Deployment-Anleitung, Server-Kon
 ```
 
 Die Regel: **`site/` gehört dir, `src/` ist das Projekt.** Mit Änderungen in `site/` (und in `locales/`
-für eine neue Sprache) passt du den Desktop an. Lässt du `src/` unverändert, aktualisierst du, indem du
-den Ordner ersetzt. `index.html` verlinkt `site/theme.css`: Kopiere die Datei beim Update einer bestehenden
-Website in dein `site/` (eine leere Datei genügt) und lösche sie nicht.
+für eine neue Sprache) passt du den Desktop an. Lässt du `src/` unverändert, ersetzt du bei einem Update die
+Dateien des Projekts und behältst `site/` — `src/` allein genügt nicht, `sw.js`, `locales/` und `tools/`
+gehören zur selben Version:
+[docs/deploy.md → Updating to a new version](docs/deploy.md#14-updating-to-a-new-version) (englisch).
+`index.html` verlinkt `site/theme.css`: Behalte die Datei in deinem `site/` (eine leere genügt).
 
 ## Konfiguration und Inhalte
 

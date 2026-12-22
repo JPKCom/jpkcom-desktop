@@ -9,7 +9,7 @@
 
 import Desk from '../../core/api.js';
 import { labels, winButton, hasSheet, mod, copyWithFeedback } from '../kit.js';
-import { isOp, canonical, formatNum, formatExpr, createCalc, keepLast } from './engine.js';
+import { isOp, resultOf, formatNum, formatExpr, createCalc, keepLast } from './engine.js';
 import { KEY, load, historySize } from './index.js';
 
 const { h, t, i18n, store } = Desk;
@@ -79,9 +79,9 @@ function mount(win, body) {
 		const expr = v.expr ? formatExpr(v.expr, fmt) : '';
 		exprEl.textContent = v.done ? `${expr} =` : expr;
 		valueEl.textContent = v.value === null ? t('calc.error') : formatNum(v.value, fmt);
-		/* Long numbers shrink to fit (44px for up to nine characters) */
+		/* Long numbers shrink to fit (calc.css: the full size for up to nine characters) */
 		const len = valueEl.textContent.length;
-		valueEl.style.fontSize = len > 9 ? `${Math.max(16, Math.floor((44 * 9) / len))}px` : '';
+		valueEl.style.setProperty('--calc-fit', len > 9 ? String(9 / len) : '1');
 		for (const b of keypad.querySelectorAll('.is-op')) b.classList.toggle('is-active', b.dataset.key === v.pending);
 	}
 
@@ -105,9 +105,10 @@ function mount(win, body) {
 	function renderHistory() {
 		const fmt = numFmt();
 		histList.replaceChildren(...[...data.history].reverse().map(x => {
-			const result = formatNum(canonical(x.r), fmt);
+			const value = resultOf(x);
+			const result = formatNum(value, fmt);
 			return h('li', {},
-				h('button', { type: 'button', class: 'calc-hist-item', dataset: { r: String(x.r) }, 'aria-label': t('calc.reuse', { value: result }) },
+				h('button', { type: 'button', class: 'calc-hist-item', dataset: { r: value }, 'aria-label': t('calc.reuse', { value: result }) },
 					h('span', { class: 'calc-hist-expr', text: `${formatExpr(x.e.split(' '), fmt)} =` }),
 					h('span', { class: 'calc-hist-result', text: result })));
 		}));
@@ -129,7 +130,7 @@ function mount(win, body) {
 	histList.addEventListener('click', e => {
 		const b = e.target.closest('.calc-hist-item');
 		if (!b) return;
-		calc.load(Number(b.dataset.r));
+		calc.load(b.dataset.r);
 		toggleHistory(false);
 		render();
 	});

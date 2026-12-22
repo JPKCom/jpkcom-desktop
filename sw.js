@@ -28,7 +28,7 @@
    runs inside the start's waitUntil (the browser keeps the worker for it), so
    a newer worker cannot activate before it ends: it ends as soon as one is
    installing or waiting or has replaced this one (superseded()) — the delay
-   ends early, every step and every level of the crawl looks first, and the
+   ends early, every step and every batch of the crawl looks first, and the
    requests in flight are aborted (updatefound, and a watch every
    CHECK_WATCH_MS) — bodies still arriving too, and the wait for the
    navigation preload answer (its body is cancelled); a '-next' it began is
@@ -43,6 +43,9 @@
    X-Desk-Copy: runtime. The update check refreshes such copies in place
    (changed bytes → new copy; 404/410 or no longer to be kept → deleted; no
    answer → kept) and never prepares or announces an update because of them.
+
+   A policy header of index.html that changes alone (CSP, Permissions-Policy …) joins its copy in place, for
+   the next start; no new version. Another page in place of a file (a login page, otherPage()) is never kept.
 
    Data files — notify.feeds (also outside the root), the fortune files of the
    language chain, site/data/, site/content/ — are never answered from the copy
@@ -97,7 +100,8 @@
    changed site/config.js (another module list, language, namespace) installs a new
    service worker. Cache names are '<namespace>:<base>:<version>' (shell, the version
    carries a hash of the precache-relevant config) and '<namespace>:<base>:pages';
-   on activation only this installation's own older caches are deleted — every
+   an update whose code files did not all arrive is not installed (installCopy(): the worker in charge keeps
+   its complete copy); on activation only this installation's own older caches are deleted — every
    cache of this naming scheme for this folder, whatever its namespace (one folder
    holds one installation; a changed namespace leaves no orphans). Other desktops
    or apps on the same origin keep theirs. Caches of a service worker the site used
@@ -120,7 +124,7 @@
 'use strict';
 
 /* Keep equal to package.json "version" and VERSION in src/core/env.js (tests/p12-sw.test.mjs checks it) */
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 
 /* Defaults for what this worker reads from the config — mirror src/core/config.js DEFAULTS
    (tests/p12-sw.test.mjs checks that they match) */
@@ -150,6 +154,9 @@ const SHELL_FILES = ['./', 'manifest.webmanifest', 'site/config.js', 'src/boot/p
 	'assets/icons/favicon.svg', 'assets/icons/icon-192.png', 'assets/icons/icon-512.png',
 	'assets/icons/apple-touch-icon.png'];
 
+/* The entry point every index.html loads: tells the desktop from another page (otherPage()) */
+const BOOT_SCRIPT = 'src/boot/main.js';
+
 /* Folders (relative to the root) whose files belong to the desktop and are kept offline */
 const SHELL_DIRS = ['src/', 'locales/', 'site/', 'assets/icons/'];
 const SHELL_ROOT_FILES = ['', 'index.html', 'manifest.webmanifest'];
@@ -160,6 +167,8 @@ const DATA_DIRS = ['site/data/', 'site/content/'];
 
 const MAX_FILES = 800;            // upper bound for the precache crawl
 const INSTALL_TIMEOUT_MS = 20000; // per file during the install
+const CRAWL_BATCH = 24;           // files a crawl asks for at the same time: that timeout counts from the request on,
+                                  // and over HTTP/1.1 (six connections) most of a large level only waits its turn
 const CHECK_DELAY_MS = 3000;      // fast start: the update check waits until the desktop has started
 const CHECK_GAP_MS = 60000;       // … and runs at most once in this time
 const CHECK_BATCH = 6;            // files compared at the same time
@@ -306,6 +315,10 @@ function cleanConfig(raw) {
 	return cleaned;
 }
 
+/* Did site/config.js not arrive (importScripts: NetworkError)? A script that arrived and is broken is
+   something else: the page runs on the defaults then, and so does this worker. */
+let configMissing = false;
+
 /** site/config.js is a classic script that writes window.DESKTOP_CONFIG; a worker has no window */
 function readSiteConfig() {
 	let raw = null;
@@ -314,6 +327,7 @@ function readSiteConfig() {
 		importScripts('site/config.js');
 		raw = self.DESKTOP_CONFIG;
 	} catch (err) {
+		configMissing = err?.name === 'NetworkError';
 		console.warn('[sw] site/config.js could not be read — using the defaults', err);
 	} finally {
 		try { delete self.window; } catch { /* nothing to clean */ }
@@ -680,6 +694,24 @@ const transient = status => status >= 500 || status === 408 || status === 429;
     (logged-in areas, personal fragments other scripts of the site fetch as text/html) */
 const keep = res => cacheable(res) && !/\b(?:no-store|private)\b/i.test(res.headers.get('Cache-Control') || '');
 
+/* The types browsers run as a script: any other one is refused for a module, whatever the file holds */
+const JS_TYPE = /\b(?:java|ecma|j|live)script\b/i;
+
+/** Another page in place of the file — a login or maintenance page, the page a server shows for missing
+    files — although the status is 200. A script or stylesheet of another type is one in any case. The rest
+    (icons, JSON, text) only when a redirect led to an HTML page. index.html is HTML either way, and a
+    redirect of the folder address may be right (to /desk/index.html): one that led to a page without
+    the boot script is not the desktop (text: its source; null = unknown). */
+function otherPage(url, res, text = null) {
+	const path = new URL(url).pathname;
+	const type = res.headers.get('Content-Type') || '';
+	if (/\.m?js$/i.test(path)) return !JS_TYPE.test(type);
+	if (/\.css$/i.test(path)) return !/^\s*text\/css\b/i.test(type);
+	if (!res.redirected) return false;
+	if (shellKey(url) === ROOT_URL) return text !== null && !text.includes(BOOT_SCRIPT);
+	return /\bhtml\b/i.test(type) && !/(?:\/|\.x?html?)$/i.test(path);
+}
+
 /** A redirected response must not answer a navigation — store a clean copy */
 const clean = res => (res.redirected ? new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers }) : res);
 
@@ -692,11 +724,15 @@ const runtimeCopy = res => {
 };
 const isRuntimeCopy = res => !!res && res.headers.get(RUNTIME_HEADER) === 'runtime';
 
+/** The HTTP cache mode of a comparing request: revalidated. index.html is fetched whole — its copy keeps the
+    policy headers, and a 304 may come without them (the browser then goes on with those it had) */
+const cacheMode = url => (url === ROOT_URL ? 'reload' : 'no-cache');
+
 /** Fetches one file into the cache; returns its text when it may hold further references.
     outer: the running update check's signal (aborts the request — also while its body is still read and
     stored — when a newer worker appears); note(key, res): called before the answer replaces a copy */
 function precacheOne(cache, url, outer = null, note = null) {
-	return withTimeout(INSTALL_TIMEOUT_MS, signal => fetch(new Request(url, { cache: 'no-cache', signal })), outer, async res => {
+	return withTimeout(INSTALL_TIMEOUT_MS, signal => fetch(new Request(url, { cache: cacheMode(url), signal })), outer, async res => {
 		if (!cacheable(res)) throw Object.assign(new Error(`${url}: HTTP ${res.status}`), { status: res.status });
 		/* the server answered for good (404, 403 …, or a copy it forbids): the copy is complete without it;
 		   a transient answer (5xx, 408, 429) counts like a network failure (transient(), precache()) */
@@ -704,22 +740,40 @@ function precacheOne(cache, url, outer = null, note = null) {
 		const type = res.headers.get('Content-Type') || '';
 		const text = /html|css|javascript|ecmascript/.test(type) || /\.(?:m?js|css|html)$|\/$/.test(new URL(url).pathname)
 			? await res.clone().text() : null;
+		if (otherPage(url, res, text)) throw Object.assign(new Error(`${url}: the server answered with another page`), { other: true });
 		if (note) await note(shellKey(url), res);
 		await cache.put(shellKey(url), clean(res));
 		return text === null ? { urls: [], namespaces: [] } : scan(text, url, type);
 	});
 }
 
-/** Crawls from the roots, level by level; every file is fetched once, failures are skipped.
+/** Some answers of a crawl were another page (others): does the server have the desktop's code all the same?
+    Not when index.html or the boot script was among them, nor when the boot script does not come now. */
+async function servesCode(others, outer) {
+	const main = local(BOOT_SCRIPT);
+	if (others.some(u => [ROOT_URL, main].includes(shellKey(u)))) return false;
+	try {
+		return await withTimeout(INSTALL_TIMEOUT_MS, signal => fetch(new Request(main, { cache: 'no-cache', signal })), outer, res => {
+			discard(res);
+			return cacheable(res) && !otherPage(main, res);
+		});
+	} catch {
+		return false;
+	}
+}
+
+/** Crawls from the roots, level by level, CRAWL_BATCH files at a time; every file is fetched once, failures are skipped.
     data: false leaves data files out — neither as roots nor when the crawl meets one (a prepared update).
-    signal, stop (the update check's crawl into '-next'): before each level and after it, stop() says whether
+    signal, stop (the update check's crawl into '-next'): before each batch and after a level, stop() says whether
     a newer worker appeared; then — or once signal aborts, which also aborts the requests in flight — the
-    crawl ends and rejects (AbortError) after the requests of its level settled, so nothing writes later.
+    crawl ends and rejects (AbortError) after the requests of its batch settled, so nothing writes later.
     compare (the install of a worker that replaces an active one, into the cache that worker's pages read):
     note every copy of code — not data, not a runtime copy — whose bytes the crawl changes; the CHANGED
     marker goes into that cache before the first such copy is replaced.
-    → { files, failed, offline, kept, changed } — offline: how many failed without a final answer (network,
-    timeout, or a transient HTTP status: 5xx, 408, 429); kept: the keys of the code files it stored (the list of a complete copy, FILES); changed: the
+    → { files, failed, offline, missing, kept, changed } — offline: how many failed without a final answer (network,
+    timeout, or a transient HTTP status: 5xx, 408, 429; also another page in place of the file, unless the
+    server still has the desktop's code — then it is its page for files it does not have, a final answer like
+    a 404); missing: how many of these are code; kept: the keys of the code files it stored (the list of a complete copy, FILES); changed: the
     copies compare found changed */
 async function precache(cfg, cacheName, { data = true, signal = null, stop = null, compare = false } = {}) {
 	const cache = await caches.open(cacheName);
@@ -727,9 +781,15 @@ async function precache(cfg, cacheName, { data = true, signal = null, stop = nul
 	const namespaces = new Set();
 	const sources = new Map();
 	const failed = [];
+	const others = [];
 	const kept = [];
 	const changed = [];
 	let offline = 0;
+	let missing = 0;
+	const lost = url => {
+		offline++;
+		if (!isDataUrl(url, cfg)) missing++;
+	};
 	const note = compare ? async (key, res) => {
 		if (isDataUrl(key, cfg)) return;
 		const copy = await cache.match(key);
@@ -746,16 +806,20 @@ async function precache(cfg, cacheName, { data = true, signal = null, stop = nul
 	const run = async list => {
 		let level = list.filter(u => !seen.has(shellKey(u)));
 		while (level.length && seen.size < MAX_FILES) {
-			if (ended()) throw supersededError();
 			level = level.slice(0, MAX_FILES - seen.size);
 			level.forEach(u => seen.add(shellKey(u)));
-			const results = await Promise.allSettled(level.map(u => precacheOne(cache, u, signal, note)));
+			const results = [];
+			for (let i = 0; i < level.length; i += CRAWL_BATCH) {
+				if (ended()) throw supersededError();
+				results.push(...await Promise.allSettled(level.slice(i, i + CRAWL_BATCH).map(u => precacheOne(cache, u, signal, note))));
+			}
 			if (ended()) throw supersededError();
 			const next = [];
 			results.forEach((r, i) => {
 				if (r.status === 'rejected') {
-					const status = r.reason?.status;
-					if (!status || transient(status)) offline++;
+					const { status, other } = r.reason ?? {};
+					if (other) others.push(level[i]);
+					else if (!status || transient(status)) lost(level[i]);
 					return failed.push(level[i]);
 				}
 				if (!isDataUrl(level[i], cfg)) kept.push(shellKey(level[i]));
@@ -768,9 +832,11 @@ async function precache(cfg, cacheName, { data = true, signal = null, stop = nul
 	};
 	await run(precacheRoots(cfg, { data }));
 	await run(localeUrls(cfg, [...namespaces], [...sources.values()]));
+	/* asked last: a session may have ended, or a maintenance begun, in the middle of the crawl */
+	if (others.length && !(await servesCode(others, signal))) others.forEach(lost);
 	if (ended()) throw supersededError();
 	if (failed.length) console.info(`[sw] ${seen.size - failed.length} files kept offline; not available: ${failed.length}`, failed);
-	return { files: seen.size - failed.length, failed, offline, kept, changed };
+	return { files: seen.size - failed.length, failed, offline, missing, kept, changed };
 }
 
 /* ---------- Request routing ---------- */
@@ -867,7 +933,8 @@ async function networkFirst(event, request, opts) {
 	const { cacheName, key, max = 0, timeoutMs, preload = null, runtime = false } = opts;
 	const network = (async () => {
 		const res = (preload && (await preload.catch(() => null))) || (await fetch(request));
-		if (keep(res)) {
+		/* another page (a login) never takes the place of a file of the desktop; for the Reader it is a page */
+		if (keep(res) && !(cacheName === NAMES.shell && otherPage(key, res))) {
 			const copy = clean(res.clone());
 			event.waitUntil(store(cacheName, key, runtime ? runtimeCopy(copy) : copy, max).catch(() => {}));
 		}
@@ -940,6 +1007,12 @@ const sameBytes = (a, b) => {
 	for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
 	return true;
 };
+
+/* The headers of index.html that decide what the page may do (docs/ARCHITECTURE.md §5). Only these are
+   compared: Date, ETag and the like change without meaning anything */
+const POLICY_HEADERS = ['Content-Security-Policy', 'Content-Security-Policy-Report-Only', 'Permissions-Policy', 'Referrer-Policy',
+	'X-Frame-Options', 'X-Content-Type-Options', 'Cross-Origin-Opener-Policy', 'Cross-Origin-Embedder-Policy'];
+const policyOf = res => POLICY_HEADERS.map(name => res.headers.get(name) ?? '').join('\n');
 
 /** A prepared, complete update ('-next') replaces the files of the shell cache; an incomplete one is dropped */
 async function applyUpdate(names) {
@@ -1128,11 +1201,14 @@ async function runCheck(cfg, names, fresh, ctl) {
 		if (!signal.aborted && superseded()) ctl.abort();
 		return signal.aborted;
 	};
-	/* The server's answer for key → { res, now (its bytes; null when it may not be kept) }: the answer within
+	/* The server's answer for key → { res, now (its bytes; null when it may not be kept or is another page) }: the answer within
 	   INSTALL_TIMEOUT_MS, its body until the check ends — a newer worker ends both */
-	const load = key => withTimeout(INSTALL_TIMEOUT_MS, s => fetch(new Request(key, { cache: 'no-cache', signal: s })), signal,
+	const load = key => withTimeout(INSTALL_TIMEOUT_MS, s => fetch(new Request(key, { cache: cacheMode(key), signal: s })), signal,
 		async res => {
-			if (keep(res)) return { res, now: await readBytes(res, signal) };
+			if (keep(res) && !otherPage(key, res)) {
+				const now = await readBytes(res, signal);
+				if (key !== ROOT_URL || !otherPage(key, res, new TextDecoder().decode(now))) return { res, now };
+			}
 			discard(res);
 			return { res, now: null };
 		});
@@ -1185,8 +1261,10 @@ async function runCheck(cfg, names, fresh, ctl) {
 		await Promise.allSettled(runtime.slice(i, i + CHECK_BATCH).map(refresh));
 	}
 	let changed = false;
+	let index = null;
 	const compare = async key => {
-		const { now } = (key === ROOT_URL && fresh && (await preloaded())) || (await load(key));
+		const answer = (key === ROOT_URL && fresh && (await preloaded())) || (await load(key).then(a => (key === ROOT_URL ? (index = a) : a)));
+		const { now } = answer;
 		/* gone or not to be kept: the copy stays (a removed file is no reason to fetch everything) */
 		if (!now) return;
 		const copy = (prepared && (await prepared.match(key))) || (await shell.match(key));
@@ -1199,6 +1277,19 @@ async function runCheck(cfg, names, fresh, ctl) {
 	}
 	/* a newer worker appeared meanwhile: no crawl (it would hold that worker; its activation replaces '-next') */
 	if (over()) return false;
+	/* The same index.html under another policy: the headers belong to the copy that answers the next start. They
+	   join it in place and are no new version — a value that differs in every answer (a nonce) costs one
+	   small write per check, never an announcement or a crawl. From an answer of the check's own: the
+	   navigation preload goes through the HTTP cache (cacheMode()) */
+	if (!changed) {
+		const cache = prepared && (await prepared.match(ROOT_URL)) ? prepared : shell;
+		const copy = await cache.match(ROOT_URL);
+		const { res, now } = (copy && (index ?? (await load(ROOT_URL).catch(() => null)))) || {};
+		if (now && policyOf(res) !== policyOf(copy) && sameBytes(now, await copy.arrayBuffer()) && !over()) {
+			await cache.put(ROOT_URL, new Response(now, { status: res.status, statusText: res.statusText, headers: res.headers }));
+		}
+		if (over()) return false;
+	}
 	/* nothing changed: is the copy still complete (FILES)? When not — and no prepared update brings a
 	   complete one — the same crawl repairs it */
 	const repair = !changed && !prepared && (await incomplete(shell));
@@ -1344,22 +1435,51 @@ async function sweepLegacy() {
     under the same cache name (a change of sw.js or site/config.js that leaves the precache list and the
     version alone — a comment, offline.timeoutMs, legacyCaches) crawls into the very cache the open pages
     read: when that changes a copy of code, the CHANGED marker (written before that copy is replaced)
-    tells activation to announce it. */
+    tells activation to announce it.
+    An update under another cache name (older: the copies activation would delete) installs only with every
+    code file the server has: when one did not arrive, the install fails, the worker in charge keeps its
+    complete copy and the browser tries again at its next look at sw.js. Data files do not count, and a first
+    installation stays tolerant — any copy is better than none. */
 async function installCopy() {
 	const replacing = !!(self.registration && self.registration.active);
+	/* the copies activation would delete, and whether the one this install fills is its own to give up */
+	const older = replacing ? (await caches.keys()).filter(k => NAMES.own.test(k) && k !== NAMES.shell && !/(?:-next|:pages)$/.test(k)) : [];
+	const mine = !(await caches.has(NAMES.shell));
 	/* this crawl is newer than any '-next' under this name: the worker it replaces must not move one in
 	   place meanwhile (a start would put older copies over the new ones) */
 	await caches.delete(NAMES.next);
-	const result = await precache(CONFIG, NAMES.shell, { compare: replacing });
-	const shell = await caches.open(NAMES.shell);
-	/* the list of a complete crawl only: after a network failure (or a server error, a rate limit) there is
-	   none (an older one goes too) — the first update check then crawls again and fills the copy in */
-	if (result.offline) await shell.delete(FILES());
-	else await shell.put(FILES(), listOf(result.kept));
+	try {
+		const result = await precache(CONFIG, NAMES.shell, { compare: replacing });
+		const shell = await caches.open(NAMES.shell);
+		/* the list of a complete crawl only: after a network failure (or a server error, a rate limit) there is
+		   none (an older one goes too) — the first update check then crawls again and fills the copy in */
+		if (result.offline) await shell.delete(FILES());
+		else await shell.put(FILES(), listOf(result.kept));
+		if (older.length && result.missing) {
+			throw new Error(`[sw] ${result.missing} files of the new version did not arrive — the old worker and its copy stay`);
+		}
+	} catch (err) {
+		if (older.length && mine) await caches.delete(NAMES.shell);
+		throw err;
+	}
+}
+
+/** site/config.js did not reach this worker (configMissing). Fine when the server has none (404): the page runs on
+    the defaults too. When the server has it, or cannot say now, the install has to fail: a worker on the
+    defaults would keep the wrong files — a vault folder of another name among them — and the browser
+    looks for changes only in scripts it could import. */
+async function confirmNoConfig() {
+	const url = local('site/config.js');
+	const res = await withTimeout(INSTALL_TIMEOUT_MS, signal => fetch(new Request(url, { cache: 'no-cache', signal }))).catch(() => null);
+	discard(res);
+	if (!res || transient(res.status) || (cacheable(res) && !otherPage(url, res))) {
+		throw new Error('[sw] site/config.js did not load — not installed, the browser tries again');
+	}
 }
 
 self.addEventListener('install', event => {
 	event.waitUntil((async () => {
+		if (configMissing) await confirmNoConfig();
 		if (CONFIG.enabled) await installCopy();
 		await self.skipWaiting();
 	})());

@@ -43,6 +43,11 @@
 		padding: 28px 34px 56px;
 		overflow-wrap: break-word;
 
+		/* The target of an in-page link has the focus but is no control (kind.js focusTarget()): no ring, as in a browser */
+		[tabindex="-1"]:focus-visible {
+			outline: none;
+		}
+
 		a {
 			color: var(--reader-link);
 			text-underline-offset: 2px;

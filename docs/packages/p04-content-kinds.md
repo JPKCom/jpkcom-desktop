@@ -107,7 +107,9 @@ pages natively, without an iframe:
      `.c-sr-only`).
    - URLs are re-resolved against the page through `router.resolveUrl` (`config.site.hosts` count as this
      origin) and checked: links `http(s)`/`mailto`/`tel`, media `http(s)` (images also `data:image/…`
-     raster), `cite` `http(s)`, SVG references only inside the page. Links to other origins get
+     raster), `cite` `http(s)`, SVG references only inside the page. `srcset` is split as browsers do (a
+     comma inside a URL belongs to it). Overlong values go: `srcset` above 20 000 characters, an SVG
+     value with `url()` above 1000. Links to other origins get
      `target=_blank rel="noopener noreferrer"`; images `loading=lazy decoding=async`; `<pre>` becomes a
      dark island (`data-island="dark"`).
 5. **import** node by node (`document.importNode`), then the kept code colours (step 4). Before that, every heading moves **two levels down**
@@ -122,18 +124,24 @@ the `.win-loading` spinner.
 
 - **History** per window with scroll positions; back/forward restore the position.
 - **Links**: `#x` scrolls the reader only (never the page behind the desktop; smooth unless reduced
-  motion); a same-page link with a hash scrolls; same-origin pages that route to the Reader
-  (`router.route(url).page`) load in this window (focus moves into the content); apps, files and other
-  origins go through `Desk.openUrl` (app window or new tab). Modifier clicks and `mailto:`/`tel:` stay
+  motion) and moves the focus to the target, so Tab and a screen reader go on from there (a target that is
+  no control has `tabindex="-1"` while it is focused, without a ring; closed `<details>` around it open); a same-page link with a hash and a
+  page opened with a hash do the same; same-origin pages that route to the Reader
+  (`router.route(url).page`) load in this window (focus moves into the content, unless the visitor went to
+  another window meanwhile); apps, files, other origins, the desktop itself and reserved folders
+  (`router.pageAllowed`) go through `Desk.openUrl` (app window or new tab). A page that redirects to the
+  desktop or a reserved folder shows the "Page unavailable" notice. Modifier clicks and `mailto:`/`tel:` stay
   with the browser.
 - **Language switch** (`relabel`): the page's `<link rel="alternate" hreflang>` for the new language
-  (exact code, then the same base language; same origin only); else, while the app's start page is shown
+  (exact code, then the same base language; same origin only, never the desktop itself); else, while the app's start page is shown
   and the app has a `{ lang: url }` map, the start page of the new language. Button labels relabel;
   a window without a page title (none found, still loading, an error) shows the app name in the new
   language.
 - Hooks: `serialize → { scroll }` (the target position while loading), `restore({ scroll })` (validated,
   applied with the first load), `locationOf` (current history entry), `acceptUrl(app, path)` (same-origin
-  paths that route to the Reader; never the root or `index.html`, nor a reserved folder — `router.pageAllowed`), `reopen({ url })` (loads the URL),
+  paths that route to the Reader; never the root or `index.html`, nor a reserved folder — `router.pageAllowed`), `reopen({ url })` (loads the URL;
+  before the first load — a link opens a window the session has just restored — the link wins and the
+  restored page stays one step back, a link to the restored page itself keeps its scroll position),
   `reload`, `popOut`, `menu` (Back, Forward, Reload, Open in new tab).
 
 Service `reader`: `open(url) → boolean` — opens a same-origin page in the page app with the longest

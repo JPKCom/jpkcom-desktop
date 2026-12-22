@@ -202,6 +202,33 @@ test('theming: site/theme.css is linked after the core CSS, kept offline, and sh
 	assert.match(read('site/theme.css'), /@layer themes/, 'the example shows @layer themes');
 });
 
+/* The body of every @media (forced-colors: active) block of a CSS text */
+function forcedColors(css) {
+	const out = [];
+	for (const m of css.matchAll(/@media \(forced-colors: active\)\s*\{/g)) {
+		let depth = 1;
+		let i = m.index + m[0].length;
+		for (; depth && i < css.length; i++) depth += css[i] === '{' ? 1 : css[i] === '}' ? -1 : 0;
+		out.push(css.slice(m.index + m[0].length, i - 1));
+	}
+	return out.join('\n');
+}
+
+test('theming: states shown by a fill alone keep a cue in forced colours', () => {
+	for (const [file, selector] of [
+		['src/css/components.css', '.swatches'],
+		['src/modules/search/search.css', '.search-palette .search-item[aria-selected="true"]'],
+		['src/modules/catalog/catalog.css', '.catalog-cat[aria-current="true"]'],
+		['src/apps/todo/todo.css', '.todo-filter[aria-pressed="true"]'],
+		['src/shell/dock.css', '.dock-item.is-running .dock-dot']
+	]) {
+		const forced = forcedColors(readCss(file));
+		const rule = forced.slice(forced.indexOf(selector));
+		assert.ok(forced.includes(selector), `${file}: ${selector}`);
+		assert.match(rule, /forced-color-adjust: none/, `${file}: ${selector} draws its own colours`);
+	}
+});
+
 test('theming: docs/theming.md lists every token of tokens.css, and only those', () => {
 	const tokens = new Set(declared(readCss('src/css/tokens.css')).keys());
 	const doc = read('docs/theming.md');

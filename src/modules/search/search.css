@@ -214,6 +214,27 @@
 			background: var(--mark-on-accent);
 		}
 	}
+
+	/* Forced colours drop the accent ground: the row Enter opens shows in the highlight colours */
+	@media (forced-colors: active) {
+
+		.search-palette .search-item[aria-selected="true"] {
+			forced-color-adjust: none;
+			background: Highlight;
+			color: HighlightText;
+
+			.search-sub,
+			.search-ext,
+			mark {
+				color: HighlightText;
+			}
+
+			mark {
+				background: transparent;
+				text-decoration: underline;
+			}
+		}
+	}
 }
 
 @layer compact {

@@ -60,6 +60,20 @@
 		}
 	}
 
+	/* Forced colours drop the ground of the current group */
+	@media (forced-colors: active) {
+
+		.catalog-cat[aria-current="true"] {
+			forced-color-adjust: none;
+			background: Highlight;
+			color: HighlightText;
+
+			.catalog-count {
+				color: HighlightText;
+			}
+		}
+	}
+
 	.catalog-cat-label {
 		min-width: 0;
 		overflow: hidden;

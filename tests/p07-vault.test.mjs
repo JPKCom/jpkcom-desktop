@@ -19,6 +19,19 @@ import vault from '../src/modules/vault/index.js';
 const FAST = { salt: 'test-salt', iterations: 10000 };   // the lowest config.vault.iterations accepts
 const enc = new TextEncoder();
 
+/* Node's own BroadcastChannel would keep the test process alive; this one has the same rule:
+   every channel of the name hears a message, except the one that posted it */
+const channels = [];
+globalThis.BroadcastChannel = class {
+	constructor(name) {
+		this.name = name;
+		channels.push(this);
+	}
+	postMessage(data) {
+		for (const c of channels) if (c !== this && c.name === this.name) c.onmessage?.({ data });
+	}
+};
+
 test('normUser: case, spaces and Unicode form of the user name do not matter', () => {
 	assert.equal(normUser('  Ärger '), 'ärger');
 	assert.equal(normUser('Ärger'), 'ärger');
@@ -405,7 +418,11 @@ function fakeIndexedDB() {
 					close() {},
 					transaction() {
 						const tx = {};
-						const done = fn => ({ result: fn() });
+						const done = fn => {
+							const r = { result: fn() };
+							queueMicrotask(() => r.onsuccess?.());
+							return r;
+						};
 						tx.objectStore = () => ({
 							get: k => done(() => data.get(k)),
 							put: (v, k) => done(() => { data.set(k, v); return k; }),
@@ -502,6 +519,181 @@ test('module: the reset group is visible only while unlocked or a login is kept;
 		else delete globalThis.indexedDB;
 	}
 });
+
+/* ---------- Several tabs; a kept login that is not open ---------- */
+
+/* Another tab of the desktop: an instance of the module of its own, with a registry of its own */
+let tabs = 0;
+async function openTab(files, { key = 'test-vault' } = {}) {
+	const mod = (await import(`../src/modules/vault/index.js?tab=${++tabs}`)).default;
+	const fake = fakeDesk(files);
+	fake.desk.store = { key: () => key };
+	mod.setup(fake.desk);
+	return { ...fake, mod, V: fake.services.get('vault'), channel: channels.at(-1) };
+}
+
+/* The terminal's logout: → what it printed */
+async function typeLogout(tab) {
+	const out = [];
+	await tab.mod.terminal.logout.run([], { say: text => out.push(text), err: text => out.push(`! ${text}`) });
+	return out;
+}
+
+/* The message of a logout elsewhere reaches this tab only */
+const tell = tab => tab.channel.onmessage({ data: 'logout' });
+
+const changes = tab => tab.events.filter(e => e[0] === 'vault:change').map(e => e[1].unlocked);
+const OFFLINE = async () => { throw Object.assign(new Error('network'), { code: 'network' }); };
+
+async function withStorage(fn) {
+	const idb = fakeIndexedDB();
+	const before = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+	globalThis.indexedDB = idb;
+	try {
+		const { key, file } = await derive('Tester', 'pw', { ...FAST, usages: ['encrypt', 'decrypt'] });
+		await fn(new Map([[fileName(file), await seal(key, DATA, FAST)]]), idb);
+	} finally {
+		if (before) Object.defineProperty(globalThis, 'indexedDB', before);
+		else delete globalThis.indexedDB;
+	}
+}
+
+test('module: logging out hides the bookmarks in every tab of the installation', () => withStorage(async (files, idb) => {
+	const a = await openTab(files);
+	const b = await openTab(files);
+	const other = await openTab(files, { key: 'other-vault' });
+	assert.equal(await a.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(await a.V.keep(), true);
+	await b.V.resume();
+	assert.equal(await other.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(b.V.unlocked(), true);
+	const visible = tab => tab.mod.resetGroups[0].visible();
+
+	/* forgetting the kept login alone is no logout */
+	await a.V.forget();
+	assert.equal(b.V.unlocked(), true);
+
+	a.events.length = b.events.length = 0;
+	assert.deepEqual(await typeLogout(a), ['vault.loggedOut']);
+	assert.equal(b.V.unlocked(), false);
+	assert.equal(b.reg.get('link-wiki'), null);
+	assert.equal(visible(b), false, 'nothing is kept any more either');
+	assert.deepEqual(changes(a), [false]);
+	assert.deepEqual(changes(b), [false], 'told once, and nothing comes back');
+	assert.equal(other.V.unlocked(), true, 'another installation of the origin is left alone');
+	assert.equal(idb.data.size, 0);
+}));
+
+test('module: a logout stops a resume under way, here and in the other tabs', () => withStorage(async files => {
+	const a = await openTab(files);
+	const b = await openTab(files);
+	const slow = tab => {
+		const { request } = tab.desk.net;
+		let go;
+		let asked;
+		const gate = new Promise(r => { go = r; });
+		const fetching = new Promise(r => { asked = r; });
+		tab.desk.net.request = async (...args) => {
+			asked();
+			await gate;
+			return request(...args);
+		};
+		return { go, fetching };
+	};
+	assert.equal(await a.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(await a.V.keep(), true);
+	const far = slow(b);
+	const resumed = b.V.resume();
+	await far.fetching;
+	await a.V.lock();
+	far.go();
+	await resumed;
+	assert.equal(b.V.unlocked(), false);
+	assert.equal(b.mod.resetGroups[0].visible(), false);
+
+	assert.equal(await a.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(await a.V.keep(), true);
+	const c = await openTab(files);
+	const near = slow(c);
+	const own = c.V.resume();
+	await near.fetching;
+	assert.deepEqual(await typeLogout(c), ['vault.loggedOutKept']);
+	near.go();
+	await own;
+	assert.equal(c.V.unlocked(), false);
+}));
+
+test('module: a logout right after keep() lets it finish with false, nothing is stored', () => withStorage(async (files, idb) => {
+	const a = await openTab(files);
+	const b = await openTab(files);
+	const within = p => Promise.race([p, new Promise(r => { setTimeout(r, 1000, 'pending').unref(); })]);
+	assert.equal(await a.V.unlock('Tester', 'pw'), 'ok');
+	const own = a.V.keep();
+	const locked = a.V.lock();
+	assert.equal(await within(own), false);
+	await locked;
+	assert.equal(idb.data.size, 0);
+
+	/* the logout of another tab arrives while this one waits for the database */
+	assert.equal(await a.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(await b.V.unlock('Tester', 'pw'), 'ok');
+	const far = b.V.keep();
+	tell(b);
+	assert.equal(await within(far), false);
+	assert.equal(idb.data.size, 0);
+}));
+
+test('module: a login kept while the logout of another tab is on its way goes too, one kept after it stays', () => withStorage(async (files, idb) => {
+	const settled = () => new Promise(r => { setTimeout(r, 30); });
+	const b = await openTab(files);
+	assert.equal(await b.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(await b.V.keep(), true);
+	tell(b);
+	await settled();
+	assert.equal(b.V.unlocked(), false);
+	assert.equal(idb.data.size, 0);
+
+	/* logged in again and kept in the first tab before the second one hears of the logout */
+	const c = await openTab(files);
+	assert.equal(await c.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(await c.V.keep(), true);
+	const a = await openTab(files);
+	assert.equal(await a.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(await a.V.keep(), true);
+	tell(c);
+	await settled();
+	assert.equal(c.V.unlocked(), false);
+	assert.equal(idb.data.size, 1);
+	assert.equal(typeof idb.data.get('login').key, 'object');
+}));
+
+test('module: logout ends a kept login that is not open (offline start) and says so', () => withStorage(async (files, idb) => {
+	const a = await openTab(files);
+	assert.equal(await a.V.unlock('Tester', 'pw'), 'ok');
+	assert.equal(await a.V.keep(), true);
+	const b = await openTab(files);
+	b.desk.net.request = OFFLINE;
+	await b.V.resume();
+	assert.equal(b.V.unlocked(), false);
+	assert.deepEqual(await typeLogout(b), ['vault.loggedOutKept']);
+	assert.equal(idb.data.size, 0);
+	assert.deepEqual(await typeLogout(b), ['! vault.notLoggedIn']);
+}));
+
+test('module: without BroadcastChannel a logout works in its own tab', () => withStorage(async files => {
+	const { BroadcastChannel } = globalThis;
+	try {
+		for (const broken of [undefined, class { constructor() { throw new Error('refused'); } }]) {
+			globalThis.BroadcastChannel = broken;
+			const a = await openTab(files);
+			assert.equal(await a.V.unlock('Tester', 'pw'), 'ok');
+			await a.V.lock();
+			assert.equal(a.V.unlocked(), false);
+		}
+	} finally {
+		globalThis.BroadcastChannel = BroadcastChannel;
+	}
+}));
 
 /* ---------- tools/seal-vault.mjs and the site icon sets ---------- */
 

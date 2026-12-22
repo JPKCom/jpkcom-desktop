@@ -29,7 +29,11 @@
    And in <head>: meta theme-color = brand.themeColor, apple-mobile-web-app-title =
    brand.shortName (the static values in index.html cover pages without JavaScript).
 
-   Built-in accent ids must match src/css/tokens.css and src/core/config.js. */
+   Built-in accent ids must match src/css/tokens.css and src/core/config.js.
+
+   The second part is the safety net of the start: a notice with a reload button when the
+   desktop cannot start (html .boot-notice, src/css/base.css). It lives here because this file
+   needs none of the others. */
 
 (() => {
 	try {
@@ -163,4 +167,141 @@
 	} catch {
 		/* storage or config unavailable: the CSS defaults apply */
 	}
+})();
+
+/* The start did not get through: a boot file that does not load leaves a page without a word — covered
+   or, with reduced motion and on a second load, just empty. main.js tells how far it came (window event
+   'desk-start'); this part shows
+     - at once "could not start" when a file of its import graph fails (error event at its script
+       element), when it reports a failure, or when the page has loaded and it could not run (a script
+       error: the 'load' event waits for module scripts, so a slow connection never gets here early);
+     - "still loading" when nothing at all arrived for QUIET_MS. Every file that arrives starts the wait
+       again, so a slow start that moves on shows nothing.
+   A start that succeeds after all removes the notice.
+   The texts are here because the i18n files are among what may be missing: the two languages the
+   project ships, English for every other one. */
+(() => {
+	const QUIET_MS = 30000;
+	const TEXTS = {
+		en: {
+			failed: ['The desktop could not start.', 'Please check your connection and reload the page.'],
+			slow: ['The desktop is still loading.', 'This takes longer than usual. If nothing changes, reload the page.'],
+			reload: 'Reload'
+		},
+		de: {
+			failed: ['Der Desktop konnte nicht starten.', 'Bitte prüfe deine Verbindung und lade die Seite neu.'],
+			slow: ['Der Desktop lädt noch.', 'Das dauert länger als üblich. Wenn sich nichts ändert, lade die Seite neu.'],
+			reload: 'Neu laden'
+		}
+	};
+	let running = false;   // main.js has run
+	let failed = false;
+	let notice = null;
+	let quiet = null;      // the timer of "still loading"
+	let arrivals = null;
+
+	/* The language the desktop would start in — the order of detect() in src/core/i18n.js: ?lang=, the stored
+	   choice, the browser's languages, the default — as far as there is a text for it */
+	const language = () => {
+		try {
+			const cfg = window.DESKTOP_CONFIG && typeof window.DESKTOP_CONFIG === 'object' ? window.DESKTOP_CONFIG : {};
+			const ns = typeof cfg.namespace === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(cfg.namespace) ? cfg.namespace : 'jpkdesk';
+			const offered = (Array.isArray(cfg.languages) ? cfg.languages : ['de', 'en']).filter(l => typeof l === 'string');
+			const base = l => String(l).toLowerCase().split('-')[0];
+			let stored = null;
+			try {
+				stored = localStorage.getItem(`${ns}-lang`);
+			} catch { /* no storage: the browser's languages decide */ }
+			const chosen = [new URLSearchParams(location.search).get('lang'), stored]
+				.find(l => l && offered.some(o => o.toLowerCase() === l.toLowerCase()));
+			const pick = chosen ?? (navigator.languages ?? []).find(l => offered.some(o => base(o) === base(l))) ?? cfg.defaultLang;
+			return Object.hasOwn(TEXTS, base(pick)) ? base(pick) : 'en';
+		} catch {
+			return 'en';
+		}
+	};
+
+	const hide = () => {
+		notice?.remove();
+		notice = null;
+	};
+
+	const show = kind => {
+		if (!document.body) return addEventListener('DOMContentLoaded', () => show(kind), { once: true });
+		hide();
+		const lang = language();
+		const make = (tag, className, text) => {
+			const el = document.createElement(tag);
+			el.className = className;
+			if (text) el.textContent = text;
+			return el;
+		};
+		notice = make('div', 'boot-notice');
+		notice.lang = lang;
+		notice.setAttribute('role', kind === 'failed' ? 'alert' : 'status');
+		const reload = make('button', 'btn btn-primary', TEXTS[lang].reload);
+		reload.type = 'button';
+		reload.addEventListener('click', () => location.reload());
+		const [title, hint] = TEXTS[lang][kind];
+		/* the region first, its content next: screen readers announce what changes inside it */
+		document.body.prepend(notice);
+		notice.append(make('p', 'boot-notice-title', title), make('p', 'boot-notice-text', hint), reload);
+	};
+
+	const stopWaiting = () => {
+		clearTimeout(quiet);
+		arrivals?.disconnect();
+		arrivals = null;
+	};
+
+	const fail = () => {
+		if (failed) return;
+		failed = true;
+		stopWaiting();
+		delete document.documentElement.dataset.boot;
+		show('failed');
+	};
+
+	const wait = () => {
+		clearTimeout(quiet);
+		if (notice) hide();
+		quiet = setTimeout(show, QUIET_MS, 'slow');
+	};
+
+	const done = () => {
+		stopWaiting();
+		hide();
+		removeEventListener('error', onError, true);
+	};
+
+	const onError = e => {
+		const el = e.target;
+		if (el instanceof HTMLScriptElement && el.type === 'module' && el.src.endsWith('/src/boot/main.js')) fail();
+	};
+	/* The page has loaded without a word from main.js: did it run? import() answers for the module the page
+	   already has (one URL is one module, it never runs twice) and rejects when it could not run. While an
+	   update is under way a main.js of another release may come with this file, one that does not report: it
+	   runs, and there is nothing more to wait for or to say. */
+	const onLoad = async () => {
+		if (running || failed) return;
+		try {
+			await import(document.querySelector('script[type="module"][src$="src/boot/main.js"]').src);
+			if (!running) done();
+		} catch {
+			fail();
+		}
+	};
+
+	addEventListener('error', onError, true);
+	addEventListener('load', onLoad, { once: true });
+	addEventListener('desk-start', e => {
+		running = true;
+		if (e.detail === 'failed') fail();
+		else if (e.detail === 'ready') done();
+	});
+	wait();
+	try {
+		arrivals = new PerformanceObserver(wait);
+		arrivals.observe({ type: 'resource' });
+	} catch { /* not supported: "still loading" may come early on a slow connection, and goes again */ }
 })();

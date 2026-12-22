@@ -88,8 +88,8 @@ reported (`console.error`) and left out; windows keep working.
   `MAX_STATE`). Transient apps are never stored.
 - Restore runs **synchronously** in the session's `'desk:ready'` listener, which is registered during the
   WM's `setup()` and therefore runs before the shell's (deep links open on top, docs §3). Bottom-up:
-  `wm.open(app, { url, state, restore: true })`, `wm.rect()` (size capped to `wm.area()`, fixed windows keep
-  their size), `wm.setLayout(win, layout, { quiet: true })`, for minimised entries `wm.focus(null)` +
+  `wm.open(app, { url, state, restore: true })`, `wm.rect()` (as stored: a smaller browser window limits only
+  what is shown, `wm.rectOf()`; fixed windows keep their size, up to the height above the dock), `wm.setLayout(win, layout, { quiet: true })`, for minimised entries `wm.focus(null)` +
   `wm.minimize(win, { animate: false })` (no window is active then, so `minimize()` does not call
   `focusTop()` and the stored z-order stays as it was — as in the original, which only set the flag), then
   `wm.relayout()` and `wm.show(active)` or `wm.focusTop()`, then one write.
@@ -137,7 +137,7 @@ overview uses the compact padding).
 
 ## Tests
 
-`tests/p01-wm-extras.test.mjs`: snap zones and edge config, tile menu config, overview config, grid
+`tests/p01-wm-extras.test.mjs`: snap zones and edge config, window geometry (`shownRect`, `resizedRect`), tile menu config, overview config, grid
 (single window, 2 × 2, centred short row, tiny areas), keyboard moves, session shape, filtering, limits,
 field validation, throwing callbacks, `maxWindows: 0`, `cleanSession` fallbacks with warnings, entry
 rounding and round trip.

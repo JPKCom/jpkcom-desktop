@@ -423,8 +423,9 @@
 	}
 
 	/* ---------- Forced colours (Windows High Contrast) ----------
-	   Backgrounds and shadows are replaced by system colours there: the switch would vanish
-	   and the chosen segment look like the others. Both draw themselves with system colours. */
+	   Backgrounds and shadows are replaced by system colours there: the switch and the colour
+	   dots would vanish and the chosen segment look like the others. They draw themselves with
+	   system colours; a dot keeps its own colour, framed, and the chosen one gets a ring. */
 
 	@media (forced-colors: active) {
 
@@ -460,6 +461,27 @@
 			background: Highlight;
 			color: HighlightText;
 			forced-color-adjust: none;
+		}
+
+		.swatches {
+
+			span {
+				border: 1px solid CanvasText;
+				box-shadow: none;
+				forced-color-adjust: none;
+			}
+
+			/* A gap between ring and colour: the colour may be close to the highlight */
+			input:checked + span {
+				padding: 2px;
+				border: 3px solid Highlight;
+				background-clip: content-box;
+				box-shadow: none;
+			}
+
+			input:focus-visible + span {
+				outline-color: CanvasText;
+			}
 		}
 	}
 }

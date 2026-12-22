@@ -54,12 +54,14 @@ function read(text) {
 	return res;
 }
 
-/* Closing the windows first lets the apps write what they still hold —
-   afterwards nothing can overwrite the restored data before the restart */
-function apply(entries) {
+/* Written while the windows are open: when the backup does not fit, nothing changed and they stay.
+   Closing them lets the apps write what they still hold — perhaps over the restored data, so that
+   is written once more; afterwards nothing can overwrite it before the restart */
+async function apply(entries) {
+	if (!storage.restore(entries)) return false;
 	const wm = Desk.wm;
 	for (const w of wm?.list?.() ?? []) wm.close(w, { force: true });
-	if (!storage.restore(entries)) return false;
+	if (!storage.restore(entries)) await Desk.dialog.alert(null, { title: t('core.storageFull') });
 	if (typeof Desk.power?.restart === 'function') Desk.power.restart();
 	else location.reload();
 	return true;
@@ -98,7 +100,11 @@ function renderBackup() {
 			: file.name;
 		const applyBtn = h('button', {
 			type: 'button', class: 'btn btn-danger', text: t('backup.apply'),
-			onclick: () => { if (!apply(parsed.entries)) fail(t('backup.full')); }
+			onclick: async () => {
+				if (await apply(parsed.entries)) return;
+				fail(t('backup.full'));
+				importBtn.focus({ preventScroll: true });
+			}
 		});
 		status.replaceChildren(
 			h('h3', { text: t('backup.from', { when }) }),

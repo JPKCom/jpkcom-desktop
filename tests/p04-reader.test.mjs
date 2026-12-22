@@ -4,8 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	splitSelectors, firstMatch, validateReaderConfig, compileRules, matchRule, cleanTitle, pickAlternate,
-	createLru, createHistory, pushEntry, moveEntry, canBack, canForward, cleanLang, demotedLevel, readText, DEFAULT_RULE, DEFAULT_SEPARATOR, DEFAULT_SCOPE
+	createLru, createHistory, pushEntry, moveEntry, canBack, canForward, cleanLang, demotedLevel, readText, openDetails, DEFAULT_RULE, DEFAULT_SEPARATOR, DEFAULT_SCOPE
 } from '../src/modules/reader/util.js';
+import kind from '../src/modules/reader/kind.js';
 import { mapClasses, prefixIdrefs, rewriteUrlRefs, rewriteUrl, rewriteSrcset } from '../src/modules/reader/sanitize.js';
 import {
 	parseColor, formatColor, blend, contrast, parseStyle, guardPair, tintPair, MIN_CONTRAST, CODE_SURFACE
@@ -177,6 +178,100 @@ test('sanitiser: srcset candidates', () => {
 	assert.equal(rewriteSrcset('a.png 480w,b.png 960w', { base, resolve }), `${ORIGIN}/desk/p/a.png 480w, ${ORIGIN}/desk/p/b.png 960w`);
 	assert.equal(rewriteSrcset('javascript:x 1x', { base, resolve }), null);
 	assert.equal(rewriteSrcset('a.png onerror=x', { base, resolve }), `${ORIGIN}/desk/p/a.png`);
+});
+
+test('sanitiser: srcset is read as the browser does (commas inside a URL belong to it)', () => {
+	const base = `${ORIGIN}/desk/p/`;
+	assert.equal(rewriteSrcset('/w_300,h_200/a.png 300w, /w_600,h_400/a.png 600w', { base, resolve }), `${ORIGIN}/w_300,h_200/a.png 300w, ${ORIGIN}/w_600,h_400/a.png 600w`);
+	assert.equal(rewriteSrcset(' , a.png, b.png 2x ,', { base, resolve }), `${ORIGIN}/desk/p/a.png, ${ORIGIN}/desk/p/b.png 2x`);
+	assert.equal(rewriteSrcset('data:image/png;base64,AAAA 1x, a.png 2x', { base, resolve }), `${ORIGIN}/desk/p/a.png 2x`);
+	for (const none of ['', ' , ,, ', null]) assert.equal(rewriteSrcset(none, { base, resolve }), null);
+});
+
+test('sanitiser: url() references — spaces, quotes, fallbacks, and what is refused', () => {
+	assert.equal(rewriteUrlRefs('url( #a ) none', 'r1-'), 'url(#r1-a) none');
+	assert.equal(rewriteUrlRefs('URL ( "#a" )', 'r1-'), 'url(#r1-a)');
+	assert.equal(rewriteUrlRefs('url(#a) url(#b)', 'r1-'), 'url(#r1-a) url(#r1-b)');
+	for (const bad of ['url(#a', "url('#a)", 'url(#)', 'url()', 'url(#a) url(//evil.example/x.svg#a)', 'url(#a) url(', 'url(url(#a))', `url(#${'a'.repeat(2000)})`]) {
+		assert.equal(rewriteUrlRefs(bad, 'r1-'), null, bad.slice(0, 60));
+	}
+	const path = `M0 0${' l1 1'.repeat(20000)}`;
+	assert.equal(rewriteUrlRefs(path, 'r1-'), path, 'no url(): any length');
+});
+
+test('sanitiser: hostile attribute values take no noticeable time', () => {
+	const base = `${ORIGIN}/desk/p/`;
+	const fast = (name, fn) => {
+		const from = performance.now();
+		fn();
+		const ms = performance.now() - from;
+		assert.ok(ms < 500, `${name}: ${Math.round(ms)} ms`);
+	};
+	const refs = n => [`url(${' '.repeat(n)}`, 'url('.repeat(n / 4), `url${' '.repeat(n)}`, `url('${' '.repeat(n)}`, `url(#a${' '.repeat(n)}`, 'url(#'.repeat(n / 5), `url(''${' '.repeat(n)}`];
+	/* below the length limit many times over, then far beyond it */
+	for (const [i, v] of refs(2000).entries()) fast(`url() 2000, ${i}`, () => rewriteUrlRefs(v, 'r1-'));
+	for (const [i, v] of refs(980).entries()) fast(`url() 980, ${i}`, () => { for (let k = 0; k < 200; k++) rewriteUrlRefs(v, 'r1-'); });
+	for (const [i, v] of refs(200000).entries()) fast(`url() 200000, ${i}`, () => rewriteUrlRefs(v, 'r1-'));
+	for (const n of [20000, 200000]) {
+		for (const c of [',', ' ', ', ', 'a', 'a,', ',a', 'a ']) fast(`srcset ${JSON.stringify(c)} ${n}`, () => rewriteSrcset(c.repeat(n / c.length), { base, resolve }));
+	}
+});
+
+/* The window kind with a DOM just large enough for mount() and load(); pages never arrive */
+test('window: a link that opens a restored window wins over the restored page', async () => {
+	const node = () => ({
+		classList: { contains: () => false, add() {}, remove() {} }, addEventListener() {}, setAttribute() {}, append() {}, insertBefore() {}, scrollTop: 0
+	});
+	const keep = { document: globalThis.document, location: globalThis.location, fetch: globalThis.fetch };
+	const asked = [];
+	globalThis.document = { createElement: node, createElementNS: node };
+	globalThis.location = new URL(ROOT);
+	globalThis.fetch = u => {
+		asked.push(new URL(u.url ?? u).pathname);
+		return new Promise(() => {});
+	};
+	const a = `${ORIGIN}/zz/a.html`;
+	/* as the window manager does it: mount, restore, reopen in one task */
+	const open = async link => {
+		asked.length = 0;
+		const win = { app: { id: 'about', kind: 'page', url: '/start.html' }, state: {}, titleEl: { id: 't' }, button: node, addActions() {}, el: node() };
+		kind.mount(win, node(), node(), { url: a });
+		kind.restore(win, { scroll: 640 });
+		if (link) kind.reopen(win, { url: ORIGIN + link });
+		await new Promise(done => setTimeout(done, 5));
+		const { list, idx } = win.state.reader.hist;
+		kind.unmount(win);
+		return { asked: asked.join(), at: kind.locationOf(win), list: list.map(e => [new URL(e.url).pathname, e.scroll]), idx };
+	};
+	try {
+		assert.deepEqual(await open(null), { asked: '/zz/a.html', at: a, list: [['/zz/a.html', 640]], idx: 0 }, 'no link: the restored page');
+		assert.deepEqual(await open('/zz/b.html'), { asked: '/zz/b.html', at: `${ORIGIN}/zz/b.html`, list: [['/zz/a.html', 640], ['/zz/b.html', 0]], idx: 1 }, 'the link, the restored page one step back');
+		assert.deepEqual(await open('/zz/a.html'), { asked: '/zz/a.html', at: a, list: [['/zz/a.html', 640]], idx: 0 }, 'a reload: the same page keeps its position');
+		assert.deepEqual(await open('/zz/a.html#two'), { asked: '/zz/a.html', at: a, list: [['/zz/a.html', 0]], idx: 0 }, 'the same page with an anchor goes to the anchor');
+	} finally {
+		Object.assign(globalThis, keep);
+	}
+});
+
+test('openDetails: a link target inside closed details shows; its summary and what lies around the page stay', () => {
+	const el = (localName, ...children) => {
+		const node = { localName, children, parentElement: null };
+		for (const c of children) c.parentElement = node;
+		return node;
+	};
+	const p = el('p');
+	const label = el('b');
+	const inner = el('details', el('summary', label), el('div', p));
+	const outer = el('details', el('summary'), inner);
+	const root = el('div', outer);
+	const around = el('details', root);
+	openDetails(label, root);
+	assert.deepEqual([inner.open, outer.open], [undefined, true], 'a summary shows without its own details open');
+	openDetails(p, root);
+	assert.deepEqual([inner.open, outer.open, around.open], [true, true, undefined]);
+	const closed = el('details', el('summary'));
+	openDetails(closed, el('div', closed));
+	assert.equal(closed.open, undefined, 'the details itself as the target');
 });
 
 test('demotedLevel: page headings sit two levels under the window title (h2)', () => {

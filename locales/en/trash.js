@@ -17,5 +17,7 @@ export default {
 	meta: '{source} · deleted {when}',
 	none: 'The Trash is empty.',
 	untitled: 'Untitled',
+	notBack: 'The item could not be put back',
+	notBackText: 'It stays in the Trash. Browser storage is probably full.',
 	noType: 'The app this item belongs to is not loaded'
 };

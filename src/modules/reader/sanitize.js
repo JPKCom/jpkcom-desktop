@@ -108,22 +108,32 @@ export function mapClasses(value) {
 /** id references follow the per-window id prefix */
 export const prefixIdrefs = (value, prefix) => String(value ?? '').split(/\s+/).filter(Boolean).map(v => prefix + v).join(' ');
 
+/* Attribute values come from foreign pages: limits, and patterns that take linear time for any input */
+const MAX_URL_REF = 1000;      // a value with url(): a reference and a fallback
+const MAX_SRCSET = 20000;      // many candidates with long signed URLs
+const SPACE = /\s/;
+/* url(#x), url('#x'): the unquoted part is trimmed later, so no two neighbours match the same spaces */
+const URL_REF = /url\s*\((?:([^'"()]*)|\s*(['"])([^'"()]*)\2\s*)\)/gi;
+
 /**
  * SVG paint/clip/mask/marker values: url(#x) → url(#<prefix>x); any other url()
- * (another document, data:, javascript:) → null (the attribute goes).
+ * (another document, data:, javascript:), one that is not closed and an overlong
+ * value with url() → null (the attribute goes).
  */
 export function rewriteUrlRefs(value, prefix) {
 	const v = String(value ?? '');
 	if (!/url\s*\(/i.test(v)) return /javascript:/i.test(v) ? null : v;
+	if (v.length > MAX_URL_REF) return null;
 	let bad = false;
-	const out = v.replace(/url\s*\(\s*(['"]?)([^'")]*)\1\s*\)/gi, (m, q, ref) => {
+	const out = v.replace(URL_REF, (m, bare, q, quoted) => {
+		const ref = (bare ?? quoted).trim();
 		if (!ref.startsWith('#') || ref.length < 2) {
 			bad = true;
 			return m;
 		}
 		return `url(#${prefix}${ref.slice(1)})`;
 	});
-	return bad || /url\s*\(/i.test(out.replace(/url\(#[^)]*\)/gi, '')) ? null : out;
+	return bad || /url\s*\(/i.test(v.replace(URL_REF, '')) ? null : out;
 }
 
 /**
@@ -148,15 +158,33 @@ export function rewriteUrl(name, value, { tag = '', svg = false, base, prefix = 
 	return null;
 }
 
-/** srcset: every candidate re-resolved; candidates that are not http(s) go; null when none is left */
+/**
+ * srcset: every candidate re-resolved; candidates that are not http(s) go; null when none is left
+ * or the value is overlong. Read as the browser does: a URL runs to the next space, commas at its
+ * end separate, commas inside belong to it; the descriptors run to the next comma.
+ */
 export function rewriteSrcset(value, { base, resolve }) {
-	const parts = String(value ?? '').split(/,\s+|,(?=\S+\s+\d)/).map(s => s.trim()).filter(Boolean).flatMap(part => {
-		const [src, ...rest] = part.split(/\s+/);
-		const url = resolve(src, base);
-		if (!url || !/^https?:$/.test(url.protocol)) return [];
-		const desc = rest.filter(d => /^\d+(\.\d+)?[wx]$/.test(d));
-		return [[url.href, ...desc].join(' ')];
-	});
+	const v = String(value ?? '');
+	if (v.length > MAX_SRCSET) return null;
+	const parts = [];
+	let i = 0;
+	const run = test => {
+		const from = i;
+		while (i < v.length && test(v[i])) i++;
+		return v.slice(from, i);
+	};
+	for (;;) {
+		run(c => c === ',' || SPACE.test(c));
+		const token = run(c => !SPACE.test(c));
+		if (!token) break;
+		let end = token.length;
+		while (token[end - 1] === ',') end--;
+		const rest = end < token.length ? '' : run(c => c !== ',');
+		const url = resolve(token.slice(0, end), base);
+		if (!url || !/^https?:$/.test(url.protocol)) continue;
+		const desc = rest.split(/\s+/).filter(d => /^\d+(\.\d+)?[wx]$/.test(d));
+		parts.push([url.href, ...desc].join(' '));
+	}
 	return parts.length ? parts.join(', ') : null;
 }
 

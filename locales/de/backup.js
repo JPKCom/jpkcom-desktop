@@ -17,5 +17,7 @@ export default {
 	unknown: { one: 'Ein Eintrag, den dieser Desktop nicht kennt, wird ausgelassen.', other: '{n} Einträge, die dieser Desktop nicht kennt, werden ausgelassen.' },
 	tooBig: 'Die Datei ist größer als {size}.',
 	invalid: 'Das ist keine gültige Sicherung von {name}.',
-	full: 'Nicht genug Speicher im Browser — die Sicherung wurde nicht vollständig eingespielt.'
+	full: 'Nicht genug Speicher im Browser — die Sicherung wurde nicht eingespielt, alles ist unverändert.',
+	overLimit: 'Diese Sicherung ist zu groß, um sie hier wieder einzuspielen',
+	overLimitText: 'Die Datei wurde gespeichert. Sie hat {size}, dieser Desktop nimmt höchstens {max} an — lösche deine Daten hier nicht im Vertrauen auf sie.'
 };

@@ -14,6 +14,12 @@
    ('Backquote', 'IntlBackslash', 'KeyK', 'Digit1') for keys whose character
    depends on the keyboard layout.
 
+   A modal dialog has the keyboard to itself: while a question over the whole
+   page or All apps is open, shortcuts pause (a key that would have run one does
+   nothing, neither here nor in the browser) — only the search opens from All
+   apps, in its place. A question in one window pauses the shortcuts of that
+   window (scope 'window'); the other windows stay within reach.
+
    The built-in shortcuts of the original: Mod+K search (when a search module
    is loaded and config.search.shortcut is not null), F3 and Ctrl+↑ the window overview, Ctrl+^ (the key left of 1)
    the next window, with Shift the previous one. */
@@ -87,19 +93,33 @@ function inScope(def) {
 	return def.app ? win.app.id === def.app : !!def.module && win.app.module === def.module;
 }
 
+/* The open modal dialog over the whole page (a question, All apps) — a question in a window covers only that window */
+const pageModal = () => [...document.querySelectorAll('[aria-modal="true"]')].find(m => !m.closest('.win')) ?? null;
+
+/* Does an open dialog keep this shortcut from running? (see the header) */
+function paused(def, e, modal) {
+	if (modal) return !(def.id === 'search' && modal.matches('.launcher'));
+	return def.scope === 'window' && !!e.target?.closest?.('[aria-modal="true"]');
+}
+
 function handle(e) {
 	if (e.isComposing || e.defaultPrevented) return;
 	/* Switched off (or going down): the rest of the page is inert, no shortcut may reach it */
 	if (service('power')?.isOff?.()) return;
+	const modal = pageModal();
 	for (const def of list) {
 		let hit;
 		try {
 			if (def.test) {
-				hit = def.test(e) === true;
+				hit = !paused(def, e, modal) && def.test(e) === true;
 			} else {
 				if (!def.parsed.some(p => matchKeys(p, e))) continue;
 				if (editable(e.target) && !(typeof def.inEditable === 'function' ? def.inEditable(e) : def.inEditable)) continue;
 				if (overridden(def) || !inScope(def) || (def.when && def.when() === false)) continue;
+				if (paused(def, e, modal)) {
+					e.preventDefault();
+					continue;
+				}
 				hit = def.run(e) !== false;
 			}
 		} catch (err) {

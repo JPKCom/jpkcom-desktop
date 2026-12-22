@@ -107,9 +107,11 @@ Sections reuse `.cal-head`, `.cal-btn`, `.cal-sub` from `calendar.css`.
   (with "My location" once known; hint = the provider's coverage) and "Use my location" (only with
   `config.services.geolocation`; pressing it records the consent `geolocation`, the browser asks, only the
   position rounded to ~1 km is stored; on failure the consent is taken back). Withdrawing the `geolocation`
-  consent deletes the coordinates and returns to the default place.
+  consent deletes the coordinates at once — in `weather` and with the last result in `weather-data` — and
+  loads the default place; a position the browser still finds is not stored.
 - Timing as the original: starts 2.4 s after `'desk:ready'`, refreshes every `everyMs` (when visible), on
-  `visibilitychange` and `online`; one request at a time (a forced refresh while busy runs afterwards).
+  `visibilitychange` and `online`; one request at a time (a forced refresh while busy runs afterwards). An answer
+  for a place that is no longer the chosen one is dropped and the chosen one is asked for.
 - Service `weather`: `addProvider(def)`, `providers()`, `provider()`, `refresh(force)`, `current()`, `place()`,
   `setPlace(id)`, `locate()`.
 

@@ -2,9 +2,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseKeys, matchKeys, searchShortcut } from '../src/shell/shortcuts.js';
+import { parseKeys, matchKeys, searchShortcut, add as addShortcut, watch } from '../src/shell/shortcuts.js';
 import { cleanPins, movePin, pinTarget } from '../src/shell/dock.js';
-import { desktopApps } from '../src/shell/desktop-icons.js';
+import { desktopApps, covered } from '../src/shell/desktop-icons.js';
 import { parseHash, hashOf } from '../src/shell/deeplinks.js';
 import { kindOf, accepts, assign } from '../src/shell/drop.js';
 import { cleanSiteMenus, siteEntries } from '../src/shell/menubar.js';
@@ -52,6 +52,15 @@ test('shortcuts: matchKeys — Mod is Ctrl or ⌘, Alt and Shift must match', ()
 	/* Punctuation that needs Shift on some layouts still matches */
 	assert.ok(matchKeys(parseKeys('?'), key('?', { shift: true })));
 	assert.ok(!matchKeys(parseKeys('a'), key('A', { shift: true })));
+});
+
+test('desktop icons: covered — only when windows together hide the whole icon', () => {
+	const r = { x: 100, y: 100, w: 100, h: 100 };
+	assert.equal(covered(r, []), false);
+	assert.equal(covered(r, [{ x: 0, y: 0, w: 500, h: 500 }]), true);
+	assert.equal(covered(r, [{ x: 0, y: 0, w: 150, h: 500 }]), false, 'half of it shows');
+	assert.equal(covered(r, [{ x: 0, y: 0, w: 150, h: 500 }, { x: 150, y: 0, w: 150, h: 500 }]), true, 'two windows side by side');
+	assert.equal(covered(r, [{ x: 105, y: 105, w: 90, h: 90 }]), true, 'a sliver at the edge does not count');
 });
 
 test('dock: cleanPins keeps valid unique ids up to max', () => {
@@ -237,6 +246,27 @@ test('deep links: hashOf — the hash for a window', () => {
 	for (const path of ['/wiki/a/', '/wiki/a%20b/?q=a%26b&x=1', '/wiki/%C3%A4/']) {
 		assert.equal(parseHash(hashOf({ ...w, path, accepted: path })).url, path, path);
 	}
+});
+
+test("deep links: '#/<path>' of a page window leads back to exactly that page", () => {
+	const hash = path => hashOf({ id: 'about', kind: 'page', path });
+	/* readable where one decoding is enough */
+	for (const plain of ['/a/b.html?x=1&y=2', '/%C3%9Cbung/ein%20Text.html', '/s?q=%C3%A4%20b']) assert.equal(hash(plain), `#${plain}`, plain);
+	assert.equal(hash('/search?q=R%26D'), '#/search?q=R%2526D');
+	assert.equal(hash('/docs/c%23-intro.html'), '#/docs/c%2523-intro.html');
+	assert.equal(hash('/%C3%9Cbung?q=%C3%A4%26b'), '#/%C3%9Cbung?q=%C3%A4%2526b', 'letters stay readable');
+	assert.equal(hashOf({ id: 'demo', kind: 'web', path: '/demos/x%2B/', routedApp: 'demo' }), '#/demos/x%252B/', 'an app the path leads back to');
+	/* what the Reader requests: the parsed path as a URL */
+	const back = path => {
+		const u = new URL(parseHash(hash(path)).path, 'https://desk.example');
+		return u.pathname + u.search + u.hash;
+	};
+	for (const path of ['/s?q=R%26D', '/c%23.html', '/what%3F.html', '/100%25.html', '/a%2Fb.html', '/a%5Cb.html', '/%C3%9C%26?q=%C3%A4%3D%26&x=1', '/a%2bb?c=d%2Be',
+		'/latin%E4.html', '/%c3%a4.html', '/a%2525.html', '/it%27s?q=%27', '/%7Euser/', '/blob%3Ax/']) {
+		assert.equal(back(path), path, `${path} → ${hash(path)}`);
+	}
+	/* links written without the extra escape: one decoding, as before */
+	assert.deepEqual(parseHash('#/%C3%9Cbung/ein%20Text.html'), { path: '/Übung/ein Text.html' });
 });
 
 test('window manager: the web kind gates linked paths with linkPaths and navigates only an untouched frame', () => {
@@ -469,13 +499,50 @@ test('context menu: windowItems offers no "Open in new tab" when the window says
 	let allowed = false;
 	const win = fakeWin({ popOut() {}, canPopOut: () => allowed });
 	provide('wm', {
-		menu: { layout: () => [] }, list: () => [win], has: () => false,
+		menu: { layout: () => [] }, list: () => [win], has: () => false, active: () => ({ app: { id: 'notes' } }),
 		reload() {}, popOut() {}, close() {}, locationOf: () => null, canPopOut
 	});
 	const labels = () => windowItems(win).filter(x => x !== '-').map(x => x.label);
 	assert.ok(!labels().includes('core.openTab'));
 	allowed = true;
 	assert.ok(labels().includes('core.openTab'));
+});
+
+/* uses the window manager stand-in of the test above */
+test('shortcuts: a modal dialog pauses them — page-wide all but the search from All apps, in a window its own', () => {
+	/* watch() hands the key handler to a document: here it is caught and called directly */
+	let handler;
+	watch({ contentDocument: { addEventListener: (type, fn) => { handler = fn; } } });
+	const ran = [];
+	const off = ['next-window', 'search', 'own'].map((id, i) => addShortcut({
+		id, keys: `Alt+${i + 1}`, app: 'notes', scope: id === 'own' ? 'window' : 'global', run: () => { ran.push(id); }
+	}));
+	off.push(addShortcut(e => { if (e.key === '4') ran.push('fn'); return e.key === '4'; }));
+	let modals = [];
+	globalThis.document = { querySelectorAll: sel => (sel === '[aria-modal="true"]' ? modals : []) };
+	const press = (k, inDialog = false) => {
+		ran.length = 0;
+		let prevented = false;
+		handler({ ...key(k, { alt: true }), target: { closest: sel => (inDialog && sel.includes('aria-modal') ? {} : null) }, preventDefault() { prevented = true; }, stopPropagation() {} });
+		return [ran.join(), prevented];
+	};
+	const modal = ({ cls, inWin = false }) => ({ closest: () => (inWin ? {} : null), matches: sel => sel === cls });
+	const all = () => ['1', '2', '3', '4'].map(k => press(k)[0]);
+	try {
+		assert.deepEqual(all(), ['next-window', 'search', 'own', 'fn']);
+		modals = [modal({ cls: '.sheet-global' })];
+		assert.deepEqual(all(), ['', '', '', ''], 'a question over the page');
+		assert.deepEqual(press('1'), ['', true], 'the browser does not get the key instead');
+		assert.deepEqual(press('9'), ['', false], 'other keys are left alone');
+		modals = [modal({ cls: '.launcher' })];
+		assert.deepEqual(all(), ['', 'search', '', ''], 'All apps gives way to the search');
+		modals = [modal({ cls: '.sheet', inWin: true })];
+		assert.deepEqual(all(), ['next-window', 'search', 'own', 'fn'], 'a question in a window, the focus elsewhere');
+		assert.deepEqual([press('1', true)[0], press('3', true)[0]], ['next-window', ''], 'the focus in it: the window\'s own shortcuts pause');
+	} finally {
+		for (const f of off) f();
+		delete globalThis.document;
+	}
 });
 
 /* ---------- Site menus: collections inside a submenu ---------- */

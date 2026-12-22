@@ -182,6 +182,15 @@
 		}
 	}
 
+	/* Forced colours drop fills: the dot of a running app keeps one in the text colour */
+	@media (forced-colors: active) {
+
+		.dock-item.is-running .dock-dot {
+			forced-color-adjust: none;
+			background: CanvasText;
+		}
+	}
+
 	@keyframes dock-bounce {
 		0%, 100% { translate: 0 0; }
 		40% { translate: 0 var(--bounce, -14px); }
