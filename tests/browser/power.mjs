@@ -28,8 +28,15 @@ export default async ({ page, desk, log, assert }) => {
 		document.body.prepend(area);
 		addEventListener('beforeunload', e => { if (area.value) e.preventDefault(); });
 	});
-	await inner.locator('#unsaved').click();
-	await page.keyboard.type('unsaved text');
+	/* A window that is still opening takes the focus once more: type until the text is in and the focus stays */
+	const typed = async () => await hasText() === 'unsaved text' && await frame.evaluate(f => f === document.activeElement);
+	for (let i = 0; i < 30 && !await typed(); i++) {
+		await inner.locator('#unsaved').fill('');
+		await inner.locator('#unsaved').click();
+		await page.keyboard.type('unsaved text');
+		await page.waitForTimeout(150);
+	}
+	assert(await typed(), 'the page in the window holds unsaved text');
 
 	/* Something the page sends while the user stays: it must get through */
 	let answer;
