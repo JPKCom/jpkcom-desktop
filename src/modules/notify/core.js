@@ -39,7 +39,15 @@ export function parseFeed(data, { resolve, origin, prefix = null, now = Date.now
 	return items.slice(0, max);
 }
 
-/** The stored "newest item already announced" per feed language: { lang: ms } */
+/* Paths kept beside one stamp */
+const MAX_PATHS = 100;
+
+/**
+ * The stored seen state: { lang: ms, …, paths: { lang: [path] } } — per feed language the date of the
+ * newest item already announced, and the items announced with exactly that date (a feed that writes
+ * days without a time gives several articles the same one). 'paths' is no language code: 1.4 reads the
+ * dates and leaves it out.
+ */
 export function cleanSeen(v, now) {
 	if (!isObj(v)) return null;
 	/* A last-seen date from the future would hide every article until then */
@@ -48,11 +56,31 @@ export function cleanSeen(v, now) {
 	for (const [k, ms] of Object.entries(v).slice(0, 50)) {
 		if (LANG.test(k) && typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 && ms <= limit) out[k] = ms;
 	}
+	const paths = {};
+	for (const k of Object.keys(out)) {
+		const list = isObj(v.paths) && Object.hasOwn(v.paths, k) && Array.isArray(v.paths[k]) ? v.paths[k].filter(p => typeof p === 'string').slice(0, MAX_PATHS) : [];
+		if (list.length) paths[k] = list;
+	}
+	if (Object.keys(paths).length) out.paths = paths;
 	return out;
 }
 
-/** First visit (nothing seen): the latest item; later: everything newer than the last one announced. */
-export const newsOf = (items, seen) => (seen === undefined ? items.slice(0, 1) : items.filter(x => x.date > seen));
+/**
+ * First visit (nothing seen): the latest item; later: everything newer than the last one announced, and
+ * what carries its very date without being among the announced paths (known; undefined: not recorded).
+ */
+export const newsOf = (items, seen, known) => (seen === undefined ? items.slice(0, 1)
+	: items.filter(x => x.date > seen || (!!known && x.date === seen && !known.includes(x.path))));
+
+/** The seen state after items (newest first) of a feed language; the same object when nothing changes */
+export function markItems(state, code, items) {
+	const ms = items[0]?.date;
+	if (ms === undefined || state[code] > ms) return state;
+	const known = state[code] === ms ? state.paths?.[code] ?? [] : [];
+	const fresh = items.filter(x => x.date === ms && !known.includes(x.path)).map(x => x.path);
+	if (state[code] === ms && !fresh.length) return state;
+	return { ...state, [code]: ms, paths: { ...state.paths, [code]: [...fresh, ...known].slice(0, MAX_PATHS) } };
+}
 
 /**
  * How many banners: up to max one per item; more than max fold the rest into a

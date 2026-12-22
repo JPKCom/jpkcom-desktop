@@ -13,7 +13,7 @@ import {
 	MAX_MATCHES, MAX_MARKS, MAX_WS_MARKS, WS_MARGIN, WS_RE, WS_CLASS,
 	MAX_UNCHANGED, ENCODINGS,
 	countLines, countWords, countChars, lineCol, pattern as buildPattern,
-	findMatches, replacement as literal, decodeFile, encodeFile,
+	findMatches, replacement as literal, replaceMatch, replaceMatches, decodeFile, encodeFile,
 	markOf, nextRev, isEdited, mergeTabs, packDocs, unstored
 } from './model.js';
 import { KEY, cfg, readDraft } from './index.js';
@@ -981,12 +981,11 @@ function mount(win, body) {
 		const s = ta.selectionStart;
 		const e = ta.selectionEnd;
 		const hit = matches.find(([a, b]) => a === s && b === e);
-		if (!hit) {
+		const out = hit ? replaceMatch(ta.value, re, s, e, literal(rInput.value, regexOn)) : null;
+		if (out === null) {
 			go(1);
 			return;
 		}
-		const single = new RegExp(re.source, re.flags.replace('g', ''));
-		const out = ta.value.slice(s, e).replace(single, literal(rInput.value, regexOn));
 		insert(s, e, out);
 		scan(false);
 		ta.setSelectionRange(s + out.length, s + out.length);
@@ -996,12 +995,13 @@ function mount(win, body) {
 	function replaceAll() {
 		const re = pattern();
 		if (!re) return;
-		scan(false);
-		const n = matches.length;
-		if (!n) return;
-		const out = ta.value.replace(re, literal(rInput.value, regexOn));
+		const { text, n } = replaceMatches(ta.value, re, literal(rInput.value, regexOn));
+		if (!n) {
+			scan(false);
+			return;
+		}
 		const keep = ta.scrollTop;
-		insert(0, ta.value.length, out);
+		insert(0, ta.value.length, text);
 		ta.setSelectionRange(0, 0);
 		ta.scrollTop = keep;
 		scan(false);

@@ -63,12 +63,12 @@
 		}
 	}
 
+	/* Fills the window and grows with the saying: a long one scrolls (.fortune) */
 	.fortune-main {
 		display: flex;
-		flex: 1;
+		flex: 1 0 auto;
 		flex-direction: column;
 		gap: 12px;
-		min-height: 0;
 		padding: 14px 18px 12px;
 	}
 
@@ -119,7 +119,7 @@
 	.fortune-card {
 		position: relative;
 		display: flex;
-		flex: 1;
+		flex: 1 0 auto;
 		flex-direction: column;
 		justify-content: center;
 		gap: 10px;
@@ -215,8 +215,11 @@
 			display: none;
 		}
 
-		.fortune-card {
-			padding: 52px 18px 18px;
+		/* The glyph above the saying — on a low screen (a phone on its side, 200 % zoom) it stays beside it */
+		@media (min-height: 481px) {
+			.fortune-card {
+				padding: 52px 18px 18px;
+			}
 		}
 	}
 }

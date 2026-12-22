@@ -356,6 +356,35 @@ test('router: openUrl() — external tab, app launch, reader with url, non-http 
 	assert.deepEqual(launched, [['game-zeta', undefined], ['docs', { url: '/desktop/site/content/en/docs/a.html?x=1#h' }]]);
 });
 
+test('router: openUrl() — a routed app opens at the linked location when it accepts it', () => {
+	const { reg } = setup();
+	const launched = [];
+	const asked = [];
+	const make = accept => createRouter({
+		registry: reg, site: { routes: [{ match: '^/desktop/old-demo/?$', app: 'demo' }], defaultPageApp: 'about' }, origin: ORIGIN, root: ROOT,
+		accept, launch: (id, opts) => { launched.push([id, opts]); return true; }
+	});
+	const router = make((app, path, from) => {
+		asked.push([app.id, path, from]);
+		return path.startsWith('/desktop/games/') ? path : null;
+	});
+	router.openUrl('/desktop/games/zeta/?level=3#top');
+	router.openUrl('/desktop/games/zeta/index.html?level=3', undefined, 'link');
+	router.openUrl('/desktop/games/zeta/');
+	router.openUrl('/desktop/old-demo/');
+	assert.deepEqual(launched, [
+		['game-zeta', { url: '/desktop/games/zeta/?level=3#top' }],
+		['game-zeta', { url: '/desktop/games/zeta/index.html?level=3' }],
+		['game-zeta', undefined],
+		['demo', undefined]
+	], 'the start page and a refused location: the app alone');
+	assert.deepEqual(asked, [
+		['game-zeta', '/desktop/games/zeta/?level=3#top', 'launch'],
+		['game-zeta', '/desktop/games/zeta/index.html?level=3', 'link'],
+		['demo', '/desktop/old-demo/', 'launch']
+	]);
+});
+
 test('router: openUrl() falls back to a new tab when the app or page app cannot open', () => {
 	const { reg, router, tabs } = setup();
 	const failing = createRouter({

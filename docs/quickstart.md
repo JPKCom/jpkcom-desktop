@@ -108,7 +108,9 @@ you may not use them as your own logo. For your own identity, replace them every
 
 4. The static lines in `manifest.webmanifest` (`name`, `short_name`, `description`, `theme_color`,
    `background_color`) and in `index.html` (`<title>`, `<h1 id="desk-title">`, description, theme-color,
-   apple-mobile-web-app-title, `<noscript>`). [deploy.md §11](deploy.md#11-offline-use-and-installation-pwa)
+   apple-mobile-web-app-title, `<noscript>`). The `og:` lines there are the preview of a shared link: put
+   your name and description into `og:title` and `og:description` too, and fill in `og:url` and `og:image`
+   if you want a picture. [deploy.md §11](deploy.md#11-offline-use-and-installation-pwa)
    lists every line. Please keep the `author` and `generator` meta tags.
 
 Colours, corners, glass and shadows: `site/theme.css` (see [theming.md](theming.md)).
@@ -188,7 +190,7 @@ sends the production security headers and needs no packages. On another port:
 Then run the checks:
 
 ```sh
-npm run validate      # site/apps.js and the app references in site/config.js
+npm run validate      # site/apps.js and site/config.js: missing files and modules, misspelled keys, references
 sfw npm ci            # once: the development tools (Tabler icon sources, browser driver)
 npm run icons:check   # the icon subset is up to date (otherwise: npm run icons)
 npm test              # the project's unit tests
@@ -216,7 +218,8 @@ your site or delete them from your copy:
   `site/modules/`: adapt or delete these assertions in your copy.
 
 Until then, `npm test` fails, and so does the CI workflow of your copy (`.github/workflows/ci.yml`),
-which runs the same checks on every push to `main`. Added a language? Also run `npm run i18n:check`.
+which runs the same checks on every push to `main` and also opens every app of your site in a headless
+browser. Added a language? Also run `npm run i18n:check`.
 
 ## 5. Publish
 

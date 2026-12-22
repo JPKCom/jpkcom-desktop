@@ -89,7 +89,9 @@ Strict-Transport-Security = "max-age=31536000; includeSubDomains"
 # sw.js and the sealed vault files carry no version in their names
 Cache-Control = "no-cache"
 
-#### Images, fonts and media: one day
+#### Images, fonts and media: one day. A header rule cannot depend on the status, so the 404 of a
+#### picture that is not there yet carries it too: upload pictures before the config that names them,
+#### or lower max-age.
 [[advanced.headers]]
 source = "**/*.{png,jpg,jpeg,gif,webp,avif,ico,woff,woff2,mp3,ogg,oga,m4a,wav,mp4,webm}"
 headers = { Cache-Control = "public, max-age=86400" }

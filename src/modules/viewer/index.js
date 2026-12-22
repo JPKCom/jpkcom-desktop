@@ -76,6 +76,12 @@ function openFile(file) {
 	return toViewer('viewer', file);
 }
 
+/* The viewer window something was dropped on, or null */
+function viewerAt(target) {
+	const el = target?.closest?.('.win-viewer');
+	return (el && Desk.wm?.get(el.dataset.app)) || null;
+}
+
 /**
  * The drop logic: a picture dropped on the viewer window opens there, every
  * other one (at most 8) in a window of its own. ctx: { target } (drop target).
@@ -84,8 +90,7 @@ function open(input, ctx = {}) {
 	const files = (Array.isArray(input) ? input : input && typeof input.length === 'number' && !(input instanceof Blob) ? [...input] : [input])
 		.filter(isImageFile);
 	if (!files.length) return false;
-	const el = ctx?.target?.closest?.('.win-viewer');
-	const win = el ? Desk.wm?.get(el.dataset.app) : null;
+	const win = viewerAt(ctx?.target);
 	let opened = 0;
 	if (win && toViewer(win.app.id, files.shift())) opened++;
 	for (const f of files.slice(0, MAX_DROP)) if (openImage(f)) opened++;
@@ -108,7 +113,8 @@ export default {
 		image: {
 			label: '@viewer.dropLabel',
 			multiple: true,
-			max: MAX_DROP + 1,
+			/* What open() takes: the shell names the pictures above it */
+			max: ({ target } = {}) => MAX_DROP + (viewerAt(target) ? 1 : 0),
 			icon: 'ti-photo',
 			accept: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.bmp', '.ico'],
 			mime: /^image\/(png|jpeg|gif|webp|avif|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon)$/,

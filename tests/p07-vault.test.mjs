@@ -370,6 +370,52 @@ test('module: a site without the collection gets one while the vault is unlocked
 		'removed by removeCollection(), else kept (empty)');
 });
 
+test('module: groups and the own Catalog are private; the pins of the dock are not touched', async () => {
+	const { key, file } = await derive('a', 'b', { ...FAST, usages: ['encrypt', 'decrypt'] });
+	const files = new Map([[fileName(file), await seal(key, DATA, FAST)]]);
+	const start = (collection, reg) => {
+		const { desk, services, ready } = fakeDesk(files);
+		if (reg) desk.apps = reg;
+		desk.modules = { config: () => cleanConfig({ ...FAST, collection }) };
+		let pins = [collection, 'notes'];
+		desk.dock = { isPinned: id => pins.includes(id), unpin: id => { pins = pins.filter(x => x !== id); } };
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			vault.setup(desk);
+		} finally {
+			console.warn = warn;
+		}
+		return { desk, V: services.get('vault'), ready, pins: () => pins };
+	};
+	/* the vault's own collection: its Catalog app is never stored nor offered to the dock. A pin of that id stays: it may
+	   belong to a Catalog of the site that did not load this time (the dock shows none for a nodock app) */
+	const about = { apps: [{ id: 'about', kind: 'page', name: 'About', url: 'about.html' }] };
+	const registry = (data = about) => {
+		const reg = createRegistry({ warn: () => {} });
+		if (data) reg.load(data);
+		reg.authorLinks([{ id: 'web', label: 'Web', url: 'https://author.example/' }]);
+		return reg;
+	};
+	const own = start('private', registry());
+	for (const fn of own.ready) fn();
+	assert.deepEqual(own.pins(), ['private', 'notes']);
+	assert.equal(await own.V.unlock('a', 'b'), 'ok');
+	assert.equal(own.desk.apps.get('private').private, true);
+	assert.equal(own.desk.apps.get('private').nodock, true);
+	assert.ok(own.desk.apps.collection('private').groups.every(g => g.private === true));
+	assert.deepEqual(own.pins(), ['private', 'notes']);
+	await own.V.lock();
+	/* a collection of the site: its Catalog and its groups stay as they are */
+	const site = start('bookmarks');
+	for (const fn of site.ready) fn();
+	assert.equal(await site.V.unlock('a', 'b'), 'ok');
+	assert.deepEqual(site.pins(), ['bookmarks', 'notes']);
+	assert.ok(!site.desk.apps.get('bookmarks').private);
+	assert.deepEqual(site.desk.apps.collection('bookmarks').groups.map(g => [g.id, g.private]), [['work', true], ['lab', true], ['pub', false]]);
+	await site.V.lock();
+});
+
 test('module: logging in again keeps the open Catalog window; lock closes it and removes the own collection', async () => {
 	const one = await derive('a', 'b', { ...FAST, usages: ['encrypt', 'decrypt'] });
 	const two = await derive('c', 'd', { ...FAST, usages: ['encrypt', 'decrypt'] });

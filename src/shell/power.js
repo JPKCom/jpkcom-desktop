@@ -16,9 +16,19 @@
    default actions — Tab, Enter on the power button — still happen), and the
    shortcuts check isOff() themselves, since their listener comes first.
 
+   Sound stops at the same moment: 'power:down' { restart } tells the modules
+   (one that plays through Web Audio stops itself), every audio and video
+   element of the page pauses, those in the pages of web windows too. A web
+   window of another origin (or a sandboxed one) is out of reach and plays on
+   until the page goes; its frame stays, since without it the page inside would
+   be gone with its text, unasked.
+
    A window whose text is stored nowhere makes the browser ask before the page
    goes ('beforeunload'). When the user stays, the desktop comes back as it was
-   (leave()): the text has to be within reach.
+   (leave()): the text has to be within reach. A page inside a web window asks
+   on its own, unseen from here: after "Stay" the off screen remains — on a
+   restart or with a shutdownUrl the dark screen, without a button — and so
+   does the page with its text.
 
    Back after a shutdownUrl can bring this page back from the back/forward
    cache exactly as it was left: dark, without a power button, the key guard
@@ -27,6 +37,7 @@
    session was saved on the way out). */
 
 import { config } from '../core/config.js';
+import { emit } from '../core/bus.js';
 import { PROJECT, ROOT, reduceMotion, later } from '../core/env.js';
 import { t, L } from '../core/i18n.js';
 import { h } from '../core/dom.js';
@@ -45,11 +56,19 @@ function guard(e) {
 	e.stopImmediatePropagation();
 }
 
-function halt() {
+/* Pauses what plays in a document and in its frames; frames of other origins are out of reach */
+function hush(doc = document) {
+	for (const media of doc.querySelectorAll('audio, video')) media.pause();
+	for (const frame of doc.querySelectorAll('iframe')) if (frame.contentDocument) hush(frame.contentDocument);
+}
+
+function halt(restart = false) {
 	if (off) return;
 	off = true;
 	addEventListener('keydown', guard, true);
 	addEventListener('keyup', guard, true);
+	emit('power:down', { restart });
+	hush();
 }
 
 /* The opposite of halt(): the desktop is in use again */
@@ -129,7 +148,7 @@ function fadeIn(el) {
 
 /** Saves what needs saving, then reloads with the boot screen. */
 export function restart() {
-	halt();
+	halt(true);
 	store.sremove(BOOTED);
 	try {
 		service('session')?.save?.();
@@ -175,6 +194,8 @@ function isolate(el) {
 /* The desktop is off: a dark screen with a power button; the rest of the page is inert */
 function offScreen(el) {
 	const back = isolate(el);
+	/* Again: something may have started while the screen went dark */
+	hush();
 	el.classList.add('power-off');
 	el.removeAttribute('aria-hidden');
 	el.setAttribute('role', 'dialog');

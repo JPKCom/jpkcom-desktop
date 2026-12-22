@@ -5,13 +5,15 @@ import assert from 'node:assert/strict';
 import { parseKeys, matchKeys, searchShortcut, add as addShortcut, watch } from '../src/shell/shortcuts.js';
 import { cleanPins, movePin, pinTarget } from '../src/shell/dock.js';
 import { desktopApps, covered } from '../src/shell/desktop-icons.js';
-import { parseHash, hashOf } from '../src/shell/deeplinks.js';
-import { kindOf, accepts, assign } from '../src/shell/drop.js';
+import { parseHash, hashOf, trailOf, nextState } from '../src/shell/deeplinks.js';
+import { kindOf, accepts, assign, plan } from '../src/shell/drop.js';
+import { clearTop } from '../src/shell/notifications.js';
 import { cleanSiteMenus, siteEntries } from '../src/shell/menubar.js';
 import { shortCode, nextLang, switchLabel, items as languageItems } from '../src/shell/lang.js';
 import { filterApps, launcherEntries } from '../src/shell/launcher.js';
 import { reach } from '../src/shell/title-fit.js';
 import { group, windowItems } from '../src/shell/context-menu.js';
+import { shutdown, isOff } from '../src/shell/power.js';
 import { labelLang } from '../src/shell/menus.js';
 import { canPopOut, kindDef, acceptUrl as wmAcceptUrl } from '../src/wm/wm.js';
 import { player } from '../src/apps/media/player.js';
@@ -236,7 +238,10 @@ test('deep links: hashOf — the hash for a window', () => {
 	const w = { id: 'wiki', kind: 'web', startPath: '/wiki/start/' };
 	assert.equal(hashOf({ ...w, transient: true, path: '/wiki/a/' }), '');
 	assert.equal(hashOf({ id: 'about', kind: 'page', path: '/site/content/en/a.html' }), '#/site/content/en/a.html');
-	assert.equal(hashOf({ id: 'demo', kind: 'web', path: '/desk/demos/x/', routedApp: 'demo' }), '#/desk/demos/x/', 'the path leads back to the app');
+	const demo = { id: 'demo', kind: 'web', routedApp: 'demo', startPath: '/desk/demos/x/' };
+	assert.equal(hashOf({ ...demo, path: '/desk/demos/x/' }), '#/desk/demos/x/', 'the start page: the path leads back to the app');
+	assert.equal(hashOf({ ...demo, path: '/desk/demos/x/?fg=1' }), '#app=demo', 'a location no link may open is not promised');
+	assert.equal(hashOf({ ...demo, path: '/desk/demos/x/?fg=1', accepted: '/desk/demos/x/?fg=1' }), '#app=demo&path=/desk/demos/x/?fg=1', 'linkPaths');
 	assert.equal(hashOf({ ...w, path: '/wiki/a/', accepted: '/wiki/a/' }), '#app=wiki&path=/wiki/a/');
 	assert.equal(hashOf({ ...w, path: '/wiki/a%20b/', accepted: '/wiki/a%20b/' }), '#app=wiki&path=/wiki/a%2520b/', "'%' written as '%25'");
 	assert.equal(hashOf({ ...w, path: '/wiki/start/', accepted: '/wiki/start/' }), '#app=wiki', 'the start page: the app alone');
@@ -255,7 +260,7 @@ test("deep links: '#/<path>' of a page window leads back to exactly that page", 
 	assert.equal(hash('/search?q=R%26D'), '#/search?q=R%2526D');
 	assert.equal(hash('/docs/c%23-intro.html'), '#/docs/c%2523-intro.html');
 	assert.equal(hash('/%C3%9Cbung?q=%C3%A4%26b'), '#/%C3%9Cbung?q=%C3%A4%2526b', 'letters stay readable');
-	assert.equal(hashOf({ id: 'demo', kind: 'web', path: '/demos/x%2B/', routedApp: 'demo' }), '#/demos/x%252B/', 'an app the path leads back to');
+	assert.equal(hashOf({ id: 'demo', kind: 'web', path: '/demos/x%2B/', startPath: '/demos/x%2B/', routedApp: 'demo' }), '#/demos/x%252B/', 'an app the path leads back to');
 	/* what the Reader requests: the parsed path as a URL */
 	const back = path => {
 		const u = new URL(parseHash(hash(path)).path, 'https://desk.example');
@@ -267,6 +272,26 @@ test("deep links: '#/<path>' of a page window leads back to exactly that page", 
 	}
 	/* links written without the extra escape: one decoding, as before */
 	assert.deepEqual(parseHash('#/%C3%9Cbung/ein%20Text.html'), { path: '/Übung/ein Text.html' });
+});
+
+test('deep links: the history entries know what they and the ones before them opened', () => {
+	const first = nextState({ desk: 0, id: null, hash: '' }, 'notes', '#app=notes');
+	assert.deepEqual(first, { desk: 1, id: 'notes', hash: '#app=notes', trail: [{ id: 'notes', open: '#app=notes' }] });
+	/* the address bar went on to another window: what the entry opened stays in the trail */
+	const third = nextState(nextState({ ...first, hash: '#app=calc' }, 'todo', '#app=todo'), 'calc', '#app=calc');
+	assert.equal(third.desk, 3);
+	assert.deepEqual(trailOf(third).map(x => x.id), ['notes', 'todo', 'calc']);
+	assert.deepEqual(trailOf(third).slice(1 - third.desk).map(x => x.open), ['#app=todo', '#app=calc'], 'two steps');
+	/* an entry of 1.4 (no trail), a broken one, none */
+	assert.deepEqual(trailOf({ desk: 2, id: 'todo', hash: '#app=todo' }), [{ id: 'todo', open: '#app=todo' }]);
+	assert.deepEqual(trailOf({ desk: 1, id: 'todo', trail: ['x', null, { id: 7 }] }), [{ id: 'todo', open: '' }]);
+	assert.deepEqual(trailOf({ desk: 0, id: null, hash: '' }), []);
+	assert.deepEqual(trailOf(null), []);
+	let long = null;
+	for (let i = 0; i < 80; i++) long = nextState(long, `w${i}`, `#app=w${i}`);
+	assert.equal(long.desk, 80);
+	assert.equal(long.trail.length, 50);
+	assert.equal(long.trail.at(-1).id, 'w79');
 });
 
 test('window manager: the web kind gates linked paths with linkPaths and navigates only an untouched frame', () => {
@@ -357,6 +382,37 @@ test('drop: handlers by accept, mime or built-in kind; order decides', () => {
 	assert.deepEqual(rest.map(f => f.name), ['e.exe']);
 });
 
+test('drop: plan — max is a number or asks the drop; what stays out is named in the order it was dropped', () => {
+	const text = { id: 'text', order: 50 };
+	const image = { id: 'image', order: 60, max: ({ target } = {}) => (target ? 3 : 2) };
+	const files = (n, ext) => Array.from({ length: n }, (_, i) => ({ name: `${i + 1}.${ext}` }));
+	const names = list => list.map(f => f.name);
+
+	let p = plan([text], [{ name: 'a.zip' }, ...files(12, 'txt')]);
+	assert.equal(p.groups[0][1].length, 10, 'the default limit');
+	assert.deepEqual(names(p.left), ['a.zip', '11.txt', '12.txt']);
+	assert.equal(p.max, null, 'one of them no handler takes: the limit does not explain it all');
+
+	p = plan([text, image], files(4, 'png'));
+	assert.deepEqual([names(p.groups[0][1]), names(p.left), p.max], [['1.png', '2.png'], ['3.png', '4.png'], 2]);
+	p = plan([text, image], files(3, 'png'), { target: {} });
+	assert.deepEqual([names(p.left), p.max], [[], null], 'the handler looks at where the files were dropped');
+
+	p = plan([text, image], [...files(3, 'png'), ...files(11, 'txt')]);
+	assert.deepEqual([names(p.left), p.max], [['3.png', '11.txt'], null], 'two limits');
+	assert.deepEqual(plan([], [{ name: 'x.bin' }]).left.length, 1);
+	assert.equal(plan([{ ...text, max: () => 0 }], files(11, 'txt')).groups[0][1].length, 10, 'an unusable limit is the default');
+});
+
+test('notifications: clearTop — below the title bars in the way, back when there is no room', () => {
+	const box = { x: 400, y: 36, w: 344, h: 90 };
+	assert.equal(clearTop(box, []), 36);
+	assert.equal(clearTop(box, [{ x: 0, y: 28, w: 1000, h: 38 }]), 74, 'a maximised window');
+	assert.equal(clearTop(box, [{ x: 0, y: 28, w: 380, h: 38 }, { x: 0, y: 200, w: 1000, h: 38 }]), 36, 'beside it, and below it');
+	assert.equal(clearTop(box, [{ x: 420, y: 150, w: 300, h: 38 }, { x: 400, y: 40, w: 300, h: 38 }]), 196, 'the next one is in the way then');
+	assert.equal(clearTop(box, [{ x: 400, y: 40, w: 300, h: 38 }], { limit: 170 }), null);
+});
+
 test('menu bar: cleanSiteMenus validates site menus', () => {
 	const warns = [];
 	const out = cleanSiteMenus([
@@ -404,6 +460,21 @@ test('launcher: filterApps searches names and descriptions', () => {
 	assert.deepEqual(filterApps(apps, 'CALC').map(a => a.id), ['calc']);
 	assert.deepEqual(filterApps(apps, 'quick').map(a => a.id), ['notes']);
 	assert.deepEqual(filterApps(apps, 'zzz'), []);
+});
+
+test('launcher: filterApps folds accents and lower-cases by the desktop\'s language, not the browser\'s', () => {
+	const apps = [{ id: 'viewer', name: 'Image Viewer' }, { id: 'about', name: 'Über das Projekt' }];
+	const lower = String.prototype.toLocaleLowerCase;
+	/* A browser that runs in Turkish */
+	String.prototype.toLocaleLowerCase = function (locale) { return lower.call(this, locale ?? 'tr'); };
+	try {
+		assert.deepEqual(filterApps(apps, 'image').map(a => a.id), ['viewer']);
+		assert.deepEqual(filterApps(apps, 'IMAGE', { locale: 'en-GB' }).map(a => a.id), ['viewer']);
+	} finally {
+		String.prototype.toLocaleLowerCase = lower;
+	}
+	assert.deepEqual(filterApps(apps, 'uber', { locale: 'de-DE' }).map(a => a.id), ['about']);
+	assert.deepEqual(filterApps([{ id: 'a', name: 'Isı' }], 'ISI', { locale: 'tr' }).map(a => a.id), ['a']);
 });
 
 test('title fit: reach measures both edges', () => {
@@ -542,6 +613,63 @@ test('shortcuts: a modal dialog pauses them — page-wide all but the search fro
 	} finally {
 		for (const f of off) f();
 		delete globalThis.document;
+	}
+});
+
+/* ---------- Power ---------- */
+
+test('power: off means silent within reach; a frame of another origin stays in the page, and so does its text', t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	/* The few parts of a page that the off screen touches */
+	const node = (tag = 'div') => Object.assign(new EventTarget(), {
+		tagName: tag.toUpperCase(), style: { setProperty() {} }, dataset: {}, classList: { add() {}, remove() {} },
+		setAttribute() {}, removeAttribute() {}, append() {}, focus() {}, remove() {}
+	});
+	const media = () => ({ paused: false, pause() { this.paused = true; } });
+	const page = (sounds, frames) => ({ querySelectorAll: sel => (sel === 'iframe' ? frames : sounds) });
+	const gone = [];
+	const near = media();
+	const inFrame = media();
+	const foreign = { contentDocument: null, remove: () => gone.push('remove'), replaceWith: () => gone.push('replaceWith') };
+	let button;
+	const win = new EventTarget();
+	const stand = {
+		HTMLElement: class {}, MutationObserver: class { observe() {} disconnect() {} },
+		requestAnimationFrame: () => 0,
+		addEventListener: win.addEventListener.bind(win), removeEventListener: win.removeEventListener.bind(win),
+		/* The page inside asks, the user stays */
+		location: { reload: () => win.dispatchEvent(Object.assign(new Event('beforeunload', { cancelable: true }), { returnValue: 'x' })) },
+		document: {
+			...page([near], [{ contentDocument: page([inFrame], []) }, foreign]),
+			body: { children: [], append() {}, prepend() {} }, documentElement: node(), querySelector: () => null, createComment: node,
+			createElement: tag => {
+				const el = node(tag);
+				if (tag === 'button') button = el;
+				return el;
+			},
+			createElementNS: (ns, tag) => node(tag)
+		}
+	};
+	const saved = Object.keys(stand).map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+	for (const [k, value] of Object.entries(stand)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+	try {
+		shutdown();
+		assert.equal(isOff(), true);
+		assert.deepEqual([near.paused, inFrame.paused], [true, true]);
+		near.paused = false;
+		t.mock.timers.tick(900);
+		assert.equal(near.paused, true, 'started while the screen went dark');
+		assert.deepEqual(gone, [], 'the frame out of reach is left alone');
+		button.dispatchEvent(new Event('click'));
+		t.mock.timers.tick(0);
+		t.mock.timers.tick(1000);
+		assert.equal(isOff(), false, 'the desktop is back');
+		assert.deepEqual(gone, []);
+	} finally {
+		for (const [k, d] of saved) {
+			if (d) Object.defineProperty(globalThis, k, d);
+			else delete globalThis[k];
+		}
 	}
 });
 

@@ -81,6 +81,11 @@
 		&[aria-pressed="true"] {
 			background: rgb(var(--ink) / 0.14);
 			color: var(--text);
+
+			/* --text-3 is too faint on this ground */
+			.todo-count {
+				color: var(--text-2);
+			}
 		}
 	}
 

@@ -8,6 +8,7 @@
 
      snap.js      drag to an edge: half or zoom, with a preview   service 'snap'
      tilemenu.js  arrange menu on the zoom button (hover / long press)
+     arrange.js   move and resize by arrow keys or single clicks  service 'arrange'
      overview.js  every window side by side                       service 'overview'
      session.js   the windows come back on the next visit         service 'session'
 
@@ -16,6 +17,7 @@
 import { initWM, wm } from './wm.js';
 import { initSnap } from './snap.js';
 import { initTileMenu } from './tilemenu.js';
+import { initArrange } from './arrange.js';
 import { initOverview } from './overview.js';
 import { initSession, storageKeys } from './session.js';
 
@@ -44,6 +46,8 @@ export default {
 		const snap = extra('snap', initSnap);
 		if (snap) desk.provide('snap', snap);
 		extra('tile menu', initTileMenu);
+		const arrange = extra('arrange', initArrange);
+		if (arrange) desk.provide('arrange', arrange);
 		const overview = extra('overview', initOverview);
 		if (overview) desk.provide('overview', overview);
 		/* Registers its 'desk:ready' listener here, so it runs before the shell's (deep links) */

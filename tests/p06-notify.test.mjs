@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFeed, cleanSeen, newsOf, bannerPlan, daysAgo, feedFor, routedAppOf, appFor, commonApp, holdsAll, homeFor, cleanLabel, metaOf, metaFor } from '../src/modules/notify/core.js';
+import { parseFeed, cleanSeen, markItems, newsOf, bannerPlan, daysAgo, feedFor, routedAppOf, appFor, commonApp, holdsAll, homeFor, cleanLabel, metaOf, metaFor } from '../src/modules/notify/core.js';
 import { createRegistry } from '../src/core/registry.js';
 import { createRouter } from '../src/core/router.js';
 
@@ -55,6 +55,39 @@ test('seen state per language', () => {
 	assert.deepEqual(newsOf(items, undefined), [{ date: 30 }]);
 	assert.deepEqual(newsOf(items, 15), [{ date: 30 }, { date: 20 }]);
 	assert.deepEqual(newsOf(items, 30), []);
+});
+
+test('seen state: articles with the very stamp of the last one announced', () => {
+	const at = (path, date) => ({ path, date });
+	const a = at('/a', 20);
+	const b = at('/b', 20);
+	const old = at('/old', 10);
+	const seen = markItems({}, 'en', [a, old]);
+	assert.deepEqual(seen, { en: 20, paths: { en: ['/a'] } });
+	assert.deepEqual(newsOf([b, a, old], seen.en, seen.paths.en), [b], 'a second article with the same stamp is new');
+	const both = markItems(seen, 'en', [b, a, old]);
+	assert.deepEqual(newsOf([b, a, old], both.en, both.paths.en), []);
+	/* one that leaves the feed and comes back is not new again */
+	assert.deepEqual(markItems(both, 'en', [a]), both);
+	/* a later stamp starts a new list, other languages keep theirs; a feed that went back changes nothing */
+	const later = markItems(markItems(both, 'de', [old]), 'en', [at('/c', 30), b]);
+	assert.deepEqual(later, { en: 30, de: 10, paths: { en: ['/c'], de: ['/old'] } });
+	assert.equal(markItems(later, 'en', [a]), later);
+	/* a state of 1.4 has no paths: what carries its stamp counts as announced, then the paths are kept */
+	assert.deepEqual(newsOf([b, a, old], 20, undefined), []);
+	assert.deepEqual(markItems({ en: 20 }, 'en', [b, a]), { en: 20, paths: { en: ['/b', '/a'] } });
+});
+
+/* cleanSeen() as 1.4 has it: what this version stores must give it the same time stamps */
+test('seen state: 1.4 reads the stamps, and paths are validated', () => {
+	const LANG = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+	const as14 = v => Object.fromEntries(Object.entries(v).slice(0, 50).filter(([k, ms]) => LANG.test(k) && typeof ms === 'number'));
+	const stored = JSON.parse(JSON.stringify(markItems({ de: 5 }, 'en', [{ path: '/a', date: 20 }])));
+	assert.deepEqual(as14(stored), { de: 5, en: 20 });
+	assert.deepEqual(cleanSeen(stored), stored);
+	assert.deepEqual(cleanSeen({ en: 5, paths: { en: ['/a', 7, null], de: ['/x'], fr: 'x', 'bad key': ['/y'] } }), { en: 5, paths: { en: ['/a'] } }, 'only texts, only beside a stamp');
+	assert.deepEqual(cleanSeen({ en: 5, paths: [1] }), { en: 5 });
+	assert.equal(cleanSeen({ en: 5, paths: { en: Array.from({ length: 200 }, (_, i) => `/${i}`) } }).paths.en.length, 100);
 });
 
 test('banner plan: more than max fold into a summary', () => {
@@ -224,6 +257,87 @@ test('metaFor: the banner\'s meta line', () => {
 	assert.equal(metaFor('unknown', { label: 'Example News', L, nameOf, join }), 'Example News', 'an app without a name');
 	assert.equal(metaFor('blog', { label: 'BLOG', L, nameOf, join }), 'BLOG', 'a label equal to the name, once');
 	assert.equal(metaFor('blog', { nameOf, join }), 'Blog');
+});
+
+/* The module with the real Desk; a feed the test answers by hand */
+test('module: check() asks the server, a failed start is made good when the connection is back', async t => {
+	const stored = new Map();
+	const online = [];
+	const element = () => new Proxy(() => {}, {
+		get: (_, k) => (k === Symbol.toPrimitive ? () => '' : k === 'hidden' ? false : element()),
+		set: () => true,
+		apply: () => element()
+	});
+	let feed = null;   // null: no connection
+	const asked = [];
+	const stubs = {
+		DESKTOP_CONFIG: { languages: ['en', 'de'] },
+		localStorage: {
+			getItem: k => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, String(v)), removeItem: k => stored.delete(k),
+			key: i => [...stored.keys()][i], get length() { return stored.size; }
+		},
+		document: element(),
+		location: new URL('http://localhost/'),
+		addEventListener: (name, fn) => { if (name === 'online') online.push(fn); },
+		fetch: async (url, opts) => {
+			asked.push(opts?.cache);
+			if (!feed) throw new TypeError('Failed to fetch');
+			return Response.json({ items: feed.map(([path, date]) => ({ url: path, title: path, date_published: date })) });
+		}
+	};
+	for (const [name, value] of Object.entries(stubs)) {
+		const before = Object.getOwnPropertyDescriptor(globalThis, name);
+		Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+		t.after(() => (before ? Object.defineProperty(globalThis, name, before) : delete globalThis[name]));
+	}
+	const settle = () => new Promise(r => setImmediate(() => setImmediate(() => setImmediate(r))));
+	const { default: Desk } = await import('../src/core/api.js');
+	const { default: notify } = await import('../src/modules/notify/index.js');
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const news = [];
+	Desk.on('notify:new', ({ items }) => news.push(items.map(x => x.path).join()));
+	const services = {};
+	notify.setup({ ...Desk, modules: { config: () => ({ feeds: { en: 'http://localhost/feed.json' }, app: null, hideMs: 9000, maxBanners: 3, pathPrefix: null, label: null }) }, provide: (name, impl) => { services[name] = impl; } });
+	const N = services.notify;
+	const back = async () => {
+		for (const fn of online) fn();
+		await settle();
+	};
+
+	await back();
+	assert.equal(asked.length, 0, 'before the start check: nothing to make good');
+	Desk.emit('desk:ready');
+	t.mock.timers.tick(1800);
+	await settle();
+	assert.equal(asked.length, 1);
+	assert.deepEqual(N.items(), []);
+
+	await back();
+	assert.equal(asked.length, 2, 'still no connection: one request for one event');
+	feed = [['/a', '2026-01-01']];
+	await back();
+	assert.equal(asked.length, 3);
+	assert.deepEqual(N.items().map(x => x.path), ['/a']);
+	assert.deepEqual(news, ['/a']);
+	await back();
+	assert.equal(asked.length, 3, 'a loaded feed is not asked for again');
+
+	/* check() asks; a second article of the same day is found */
+	feed = [['/a', '2026-01-01'], ['/b', '2026-01-01']];
+	await Promise.all([N.check(false), N.check(false)]);
+	assert.equal(asked.length, 4, 'two calls at once share the request');
+	assert.equal(asked.at(-1), 'no-cache');
+	assert.deepEqual(N.items().map(x => x.path), ['/a', '/b']);
+	assert.deepEqual(news, ['/a', '/b']);
+
+	/* a check that fails keeps the list */
+	feed = null;
+	await N.check(false);
+	assert.equal(N.items().length, 2);
+	assert.equal(asked.length, 5);
+	await back();
+	assert.equal(asked.length, 5, 'the feed is there: the connection brings no request');
+	assert.deepEqual(news, ['/a', '/b']);
 });
 
 test('validateConfig: label', async () => {

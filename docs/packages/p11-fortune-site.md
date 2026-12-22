@@ -245,6 +245,8 @@ a built-in provider (the validator does not load module providers). `'@ns.key'` 
   default, content per language, authorship visible ("— JPKCom").
 - **"No" switches to the built-in sayings** instead of closing the window (there is something else to
   show now); with `fortune.local: false` it closes the window, since there is nothing else.
+- **Long sayings** make the card grow and the window scroll. The glyph stands beside the text; on phones above it,
+  except on a low screen (up to 480 px: a phone on its side, 200 % zoom), where the height is needed.
 - **The card's glyph is the app's** (logo, mark or icon), so a renamed app shows its own glyph.
 - **Consent through the core** (`Desk.consent`, key `consent-fortune`, Settings → Online services) instead
   of the original's own storage key and a hard-coded settings row; the in-window question stays (more
@@ -328,7 +330,8 @@ the terminal's `man` prints, data files under `site/content/`): `manuals/writing
 - `site/data/fortunes/{en,de}.json`: 44 original sayings each (desktop tips, keyboard shortcuts, web
   development, accessibility, a few light jokes), signature JPKCom, some with "Learn more" links into the
   docs or the contrast demo.
-- `site/data/feed.{en,de}.json`: JSON Feed 1.1 — the project changelog ("JPKCom Desktop 1.4.1 released",
+- `site/data/feed.{en,de}.json`: JSON Feed 1.1 — the project changelog ("JPKCom Desktop 1.5.0 released",
+  "JPKCom Desktop 1.4.1 released",
   "JPKCom Desktop 1.4.0 released",
   "JPKCom Desktop 1.3.0 released", "JPKCom Desktop 1.2.0 released", "JPKCom Desktop 1.1.0 released",
   "JPKCom Desktop 1.0.0 released", "An example site to start from"). Item URLs are relative to the feed and

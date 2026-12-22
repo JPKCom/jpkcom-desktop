@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EXTENSIONS, EXT, ACCEPT, MEDIA_TYPES, kindOf, extOf, stem, formatName, types } from '../src/apps/media/types.js';
-import { clock, ratioParts, bitRate, nextIndex, nextOff, repeatAfter, cleanMediaConfig, typeFor, mediaBlob, MEDIA_DEFAULTS } from '../src/apps/media/util.js';
+import { clock, ratioParts, bitRate, nextIndex, nextOff, repeatAfter, cleanMediaConfig, typeFor, mediaBlob, heardVolume, MEDIA_DEFAULTS } from '../src/apps/media/util.js';
 import { readFileSync } from 'node:fs';
 import media from '../src/apps/media/index.js';
 
@@ -16,6 +16,50 @@ test('kindOf: MIME type first, then the extension', () => {
 	assert.equal(kindOf({ name: 'notes.txt', type: 'text/plain' }), null);
 	assert.equal(kindOf({ name: 'mp3', type: '' }), null);
 	assert.equal(kindOf(null), null);
+});
+
+test('heardVolume: what sound again means after a way down to zero', t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const steps = (v, list) => { for (const x of list) { v.set(x); t.mock.timers.tick(50); } };
+	const v = heardVolume();
+	assert.equal(v.value, 1);
+	v.set(0.4);
+	t.mock.timers.tick(1000);
+	assert.equal(v.value, 0.4);
+	/* arrow keys: steps in quick succession are one movement */
+	steps(v, [0.35, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0]);
+	t.mock.timers.tick(5000);
+	assert.equal(v.value, 0.4);
+	/* a drag: however long it takes, the volume from before it; where it ends above zero counts at once */
+	v.set(0.4);
+	v.hold();
+	v.set(0.1);
+	t.mock.timers.tick(5000);
+	v.set(0);
+	v.release();
+	assert.equal(v.value, 0.4);
+	v.hold();
+	steps(v, [0.5, 0.6]);
+	v.release();
+	assert.equal(v.value, 0.6);
+	v.hold();
+	steps(v, [0.3, 0]);
+	v.release();
+	assert.equal(v.value, 0.6);
+	/* the end of a movement no pointer made is no sign that it rests */
+	v.set(0.55);
+	v.release();
+	assert.equal(v.value, 0.6);
+	/* a drag that follows keys at once starts from what they set */
+	v.hold();
+	steps(v, [0.2, 0]);
+	v.release();
+	assert.equal(v.value, 0.55);
+	/* stopped at a low level for a while: that one was heard */
+	v.set(0.05);
+	t.mock.timers.tick(1000);
+	v.set(0);
+	assert.equal(v.value, 0.05);
 });
 
 test('one shared list: extensions, regexes and accept strings agree', () => {

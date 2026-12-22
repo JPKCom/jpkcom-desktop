@@ -525,6 +525,9 @@ Der vollständige Vertrag steht in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
   beim nächsten Neuladen (mit dem Schnellstart des Service Workers ein Neuladen später, nachdem der Desktop
   es angeboten hat — Feeds und Dateien unter `site/data/` sofort).
   Bilder, Schriften und Medien bekommen einen Tag.
+- **Browser der Besucherinnen und Besucher:** Chrome und Edge ab 120, Firefox ab 121, Safari ab 17.2 —
+  abgeleitet aus den verwendeten Funktionen, nicht in jeder Version getestet. Ein älterer Browser bekommt
+  einen Hinweis ([docs/deploy.md §2](docs/deploy.md#supported-browsers)).
 - **Keine Verzeichnislisten**, nirgends, und **keine Dotfiles** (`.git`, `.env`).
 - **Die Sicherheits-Header** unten, bei jeder Antwort, auch bei Fehlern.
 
@@ -812,8 +815,8 @@ RedirectMatch 404 "/\.(?!well-known/)"
    (oder nach `sites-available/` mit einem Link in `sites-enabled/`). Sie wird innerhalb von `http { }`
    gelesen und enthält zwei `map`-Blöcke, eine Weiterleitung von HTTP auf HTTPS und den HTTPS-Server.
 2. **Ersetzen:** `server_name` (zweimal), `root`, `ssl_certificate` und `ssl_certificate_key`. Nötig ist
-   nginx 1.19+; `http2 on;` braucht 1.25.1+ (auf älteren Versionen schreibst du stattdessen
-   `listen 443 ssl http2;`).
+   nginx 1.25.1+; auf älteren Versionen (1.19+) entfernst du die Zeile `http2 on;` und schreibst stattdessen
+   `listen 443 ssl http2;` und `listen [::]:443 ssl http2;`.
 3. **Nie `add_header` in einen `location`-Block setzen**, auch nicht in einen eigenen: In nginx schaltet das
    für diese Location alle Header der Server-Ebene ab. Deshalb kommen die pfadabhängigen Werte aus den
    beiden Maps. Der Server-Block sagt außerdem `expires off;`, damit ein `expires` aus dem `http { }`-Block
@@ -833,7 +836,9 @@ RedirectMatch 404 "/\.(?!well-known/)"
 #
 # A complete site file for /etc/nginx/conf.d/ (or sites-available/): it is read
 # inside the http { } block, which is why the map blocks may stand at the top.
-# Replace example.org, the certificate paths and the root folder. nginx 1.19+.
+# Replace example.org, the certificate paths and the root folder. nginx 1.25.1+;
+# on older versions (1.19+) remove the line "http2 on;" and write
+# "listen 443 ssl http2;" and "listen [::]:443 ssl http2;" instead.
 #
 # Root or sub-folder: copy the desktop's files into the root folder itself
 # (https://example.org/) or into a folder below it (https://example.org/desktop/).
@@ -1094,9 +1099,12 @@ example.org {
 
 	# Error answers (a missing file): the security headers set above stay on the response;
 	# answering here lets the deferred "-Server" run as well. The Content-Type line replaces
-	# the type that a matcher above set for the missing path (a missing .json is plain text)
+	# the type that a matcher above set for the missing path (a missing .json is plain text),
+	# the Cache-Control line its caching: a picture that is uploaded later must not stay
+	# missing for a day in a browser or CDN that asked for it before
 	handle_errors {
 		header -Server
+		header Cache-Control "no-cache"
 		header Content-Type "text/plain; charset=utf-8"
 		respond "{err.status_code} {err.status_text}" {err.status_code}
 	}
@@ -1462,7 +1470,9 @@ Strict-Transport-Security = "max-age=31536000; includeSubDomains"
 # sw.js and the sealed vault files carry no version in their names
 Cache-Control = "no-cache"
 
-#### Images, fonts and media: one day
+#### Images, fonts and media: one day. A header rule cannot depend on the status, so the 404 of a
+#### picture that is not there yet carries it too: upload pictures before the config that names them,
+#### or lower max-age.
 [[advanced.headers]]
 source = "**/*.{png,jpg,jpeg,gif,webp,avif,ico,woff,woff2,mp3,ogg,oga,m4a,wav,mp4,webm}"
 headers = { Cache-Control = "public, max-age=86400" }
@@ -1573,7 +1583,7 @@ Schritt für Schritt: [site/vault/README.md](site/vault/README.md).
 |---|---|
 | `npm run serve` | lokaler statischer Server mit den Produktions-Headern (`--port`, `--host`, `--base`, `--root`, `--connect`, `--frame`, `--wasm`, `--geolocation`) |
 | `npm test` | Unit-Tests (`node --test "tests/*.test.mjs"`) |
-| `npm run validate` / `validate:strict` | prüft `site/apps.js` gegen die Konfiguration (strict scheitert auch an Warnungen) |
+| `npm run validate` / `validate:strict` | prüft `site/apps.js` und `site/config.js`: Verweise, Dateien, Icons, Texte, vertippte Schlüssel, fehlende Module (strict scheitert auch an Warnungen) |
 | `npm run i18n:check [-- <sprache>]` | vergleicht jede Sprache mit Englisch: fehlende Schlüssel, Platzhalter, Pluralformen |
 | `npm run icons` / `icons:check` | baut oder prüft `src/icons/tabler.js` aus den Tabler-Icons, die die Quellen benutzen |
 | `npm run preload` / `preload:check` | baut oder prüft `src/boot/preload.js`, die Vorlade-Hinweise, mit denen der Start alle seine Dateien auf einmal anfordert — nach jedem neuen oder geänderten Modul, jeder App und jedem Site-Modul ausführen |

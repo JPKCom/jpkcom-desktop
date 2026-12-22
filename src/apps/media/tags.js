@@ -20,6 +20,15 @@
 /** At most this much of a file is read for its tags (covers can be large) */
 export const TAG_BYTES = 16 * 1024 * 1024;
 
+/* The limits below keep the work per file small, whatever the file claims: reading runs on the page's
+   own thread. Real files stay far below them */
+/** Frames, comments or metadata blocks looked at in one file */
+const MAX_PARTS = 2000;
+/** Bytes decoded of one text (cleanTags() keeps 200 characters) */
+const TEXT_BYTES = 4096;
+/** Bytes decoded of a picture's MIME type */
+const TYPE_BYTES = 64;
+
 const ID3_FRAMES = {
 	TIT2: 'title', TPE1: 'artist', TALB: 'album', TYER: 'year', TDRC: 'year', TRCK: 'track', TCON: 'genre', APIC: 'cover',
 	TT2: 'title', TP1: 'artist', TAL: 'album', TYE: 'year', TRK: 'track', TCO: 'genre', PIC: 'cover'
@@ -34,6 +43,8 @@ const syncsafe = (b, o) => ((b[o] & 0x7f) << 21) | ((b[o + 1] & 0x7f) << 14) | (
 const be32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
 const le32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
 const latin1 = b => new TextDecoder('latin1').decode(b);
+/* A–Z, 0–9: what a frame id consists of */
+const isIdByte = c => (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39);
 
 /** 'ID3' at the start */
 export const isId3 = b => b?.length >= 10 && b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33;
@@ -51,10 +62,11 @@ export function unsync(b) {
 	return out.subarray(0, n);
 }
 
-/** ID3 text: 0 Latin-1, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8; several values are 0-separated */
+/** ID3 text: 0 Latin-1, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8; several values are 0-separated. Only the
+    first TEXT_BYTES are read */
 export function id3Text(data) {
 	const enc = data[0];
-	const body = data.subarray(1);
+	const body = data.subarray(1, 1 + TEXT_BYTES);
 	const label = enc === 3 ? 'utf-8'
 		: enc === 2 || (enc === 1 && body[0] === 0xfe && body[1] === 0xff) ? 'utf-16be'
 			: enc === 1 ? 'utf-16le' : 'latin1';
@@ -72,7 +84,7 @@ export function id3Picture(data, ver) {
 	} else {
 		const end = data.indexOf(0, 1);
 		if (end < 0) return null;
-		type = latin1(data.subarray(1, end)).toLowerCase();
+		type = latin1(data.subarray(1, Math.min(end, 1 + TYPE_BYTES))).toLowerCase();
 		p = end + 1;
 	}
 	p++;   // picture type
@@ -107,26 +119,28 @@ export function parseId3(buf, maxBytes = TAG_BYTES) {
 	const idLen = ver === 2 ? 3 : 4;
 	const headLen = ver === 2 ? 6 : 10;
 	const tags = {};
-	while (pos + headLen <= b.length) {
-		const id = latin1(b.subarray(pos, pos + idLen));
-		if (!/^[A-Z0-9]+$/.test(id)) break;   // padding
+	for (let n = 0; n < MAX_PARTS && pos + headLen <= b.length; n++) {
+		const idBytes = b.subarray(pos, pos + idLen);
+		if (!idBytes.every(isIdByte)) break;   // padding
+		const key = ID3_FRAMES[String.fromCharCode(...idBytes)];
 		const len = ver === 2 ? (b[pos + 3] << 16) | (b[pos + 4] << 8) | b[pos + 5] : ver === 4 ? syncsafe(b, pos + 4) : be32(b, pos + 4);
 		const start = pos + headLen;
 		if (!len || start + len > b.length) break;
 		let data = b.subarray(start, start + len);
 		pos = start + len;
+		if (!key || tags[key]) continue;
 		const f = ver === 2 ? 0 : b[start - 1];
 		/* Compressed or encrypted frames stay unread; group byte and length indicator are skipped */
 		if (ver === 4) {
 			if (f & 0x0c) continue;
 			data = data.subarray((f & 0x40 ? 1 : 0) + (f & 0x01 ? 4 : 0));
-			if (f & 0x02) data = unsync(data);
+			/* undoing it halves a text at most */
+			if (f & 0x02) data = unsync(key === 'cover' ? data : data.subarray(0, 2 * TEXT_BYTES + 1));
 		} else if (ver === 3) {
 			if (f & 0xc0) continue;
 			if (f & 0x20) data = data.subarray(1);
 		}
-		const key = ID3_FRAMES[id];
-		if (!key || tags[key] || !data.length) continue;
+		if (!data.length) continue;
 		tags[key] = key === 'cover' ? id3Picture(data, ver) : id3Text(data);
 	}
 	return tags;
@@ -135,14 +149,14 @@ export function parseId3(buf, maxBytes = TAG_BYTES) {
 /** Fills tags from a VORBIS_COMMENT block (little-endian lengths) */
 export function vorbisComments(b, tags = {}) {
 	let p = 4 + le32(b, 0);   // vendor string
-	const n = le32(b, p);
+	const n = Math.min(le32(b, p), MAX_PARTS);
 	p += 4;
 	const utf8 = new TextDecoder('utf-8');
 	for (let i = 0; i < n && p + 4 <= b.length; i++) {
 		const len = le32(b, p);
 		p += 4;
 		if (p + len > b.length) break;
-		const s = utf8.decode(b.subarray(p, p + len));
+		const s = utf8.decode(b.subarray(p, p + Math.min(len, TEXT_BYTES)));
 		p += len;
 		const eq = s.indexOf('=');
 		const key = eq > 0 && VORBIS[s.slice(0, eq).toUpperCase()];
@@ -156,7 +170,7 @@ export function flacPicture(b) {
 	let p = 4;   // picture type
 	const mlen = be32(b, p);
 	p += 4;
-	const type = latin1(b.subarray(p, p + mlen)).toLowerCase().replace('image/jpg', 'image/jpeg');
+	const type = latin1(b.subarray(p, p + Math.min(mlen, TYPE_BYTES))).toLowerCase().replace('image/jpg', 'image/jpeg');
 	p += mlen;
 	p += 4 + be32(b, p) + 16;   // description, then width, height, depth, colours
 	const len = be32(b, p);
@@ -170,15 +184,19 @@ export function parseFlac(buf, maxBytes = TAG_BYTES) {
 	const b = buf.subarray(4, 4 + maxBytes);
 	const tags = {};
 	let pos = 0;
-	while (pos + 4 <= b.length) {
+	let comments = false;   // a file has one block of them
+	for (let n = 0; n < MAX_PARTS && pos + 4 <= b.length; n++) {
 		const last = b[pos] & 0x80;
 		const type = b[pos] & 0x7f;
 		const len = (b[pos + 1] << 16) | (b[pos + 2] << 8) | b[pos + 3];
 		const start = pos + 4;
 		if (start + len > b.length) break;
 		const block = b.subarray(start, start + len);
-		if (type === 4) vorbisComments(block, tags);
-		else if (type === 6 && !tags.cover) tags.cover = flacPicture(block);
+		if (type === 4 && !comments) {
+			vorbisComments(block, tags);
+			comments = true;
+		}
+		if (type === 6 && !tags.cover) tags.cover = flacPicture(block);
 		if (last) break;
 		pos = start + len;
 	}

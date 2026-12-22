@@ -11,6 +11,8 @@
        <html lang>                      = config defaultLang
        <title>, <h1 id="desk-title">    = config brand.name
        meta description                 = config site.description, in the default language
+       og:title, og:description         = the title and the description above
+       og:image, og:url                 yours, both absolute (commented out below)
        meta theme-color                 = config brand.themeColor
        apple-mobile-web-app-title       = config brand.shortName
        <noscript>                       one <p lang="xx"> per language in config languages -->
@@ -21,6 +23,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- site-specific: config site.description in the default language (docs/deploy.md §11) -->
 <meta name="description" content="A desktop-style web interface — windows, dock and apps in the browser.">
+<!-- site-specific: the preview of a shared link (docs/deploy.md §11). The two lines in this comment need
+     absolute addresses, so only you can fill them in; take them out of the comment then:
+     <meta property="og:url" content="https://example.org/desktop/">
+     <meta property="og:image" content="https://example.org/desktop/site/preview.png"> -->
+<meta property="og:type" content="website">
+<meta property="og:title" content="JPKCom Desktop">
+<meta property="og:description" content="A desktop-style web interface — windows, dock and apps in the browser.">
 <meta name="author" content="Jean Pierre Kolb">
 <meta name="generator" content="JPKCom Desktop">
 <meta name="color-scheme" content="dark light">

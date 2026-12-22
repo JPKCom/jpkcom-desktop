@@ -7,7 +7,11 @@
    module switched off) stay until they expire — they cannot be put back
    meanwhile. Other tabs of the desktop stay in sync ('store:change').
 
-   Service 'trash': add(type, title, data) → boolean (false: not stored — the
+   A full bin (config.trash.max) makes room for one deleted item by dropping its
+   oldest one; of several deleted in one go only the first does that, the rest
+   are refused — a long list never pushes everything else out.
+
+   Service 'trash': add(type, title, data) → boolean (false: not in the bin — the
    caller keeps the item and says so), count(), list(),
    putBack(id), purge(id), empty(), askEmpty(). Event 'trash:change' { count }.
 
@@ -56,15 +60,23 @@ function save() {
 	return ok;
 }
 
+/* Set by an add() until the task it ran in is over: the ones that follow belong to the same removal */
+let bulk = false;
+
 /** Puts an item into the trash. type: declared by a module (descriptor trash: { type: { restore } }).
-    false when it could not be stored (storage full or blocked): the bin does not hold it then, so
-    the caller must not delete it. */
+    false when it could not be stored (storage full or blocked) or when a removal of several items has
+    filled the bin: it does not hold the item then, so the caller must not delete it. */
 export function add(type, title, data) {
 	if (!storage.trashType(type)) {
 		console.warn(`[trash] unknown type '${type}' — declare it in the module descriptor (trash: { ${type}: { restore } })`);
 		return false;
 	}
 	if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+	if (bulk && items.length >= MAX) return false;
+	if (!bulk) {
+		bulk = true;
+		setTimeout(() => { bulk = false; }, 0);
+	}
 	const before = items;
 	items = [...items, { id: trashId(), type, title: String(title ?? '').slice(0, 120), data, deleted: Date.now() }].slice(-MAX);
 	if (save()) return true;

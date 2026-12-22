@@ -204,6 +204,59 @@ test('FLAC: a block running past the data stops quietly; a picture of another ty
 	assert.equal(parseTags(flac), null);
 });
 
+/* ---------- Oversized tags ---------- */
+
+/* What the parser decodes on its way: { calls, bytes } */
+function decoding(run) {
+	const Real = globalThis.TextDecoder;
+	const work = { calls: 0, bytes: 0 };
+	globalThis.TextDecoder = class extends Real {
+		decode(b) {
+			work.calls++;
+			work.bytes += b?.length ?? 0;
+			return super.decode(b);
+		}
+	};
+	try {
+		return { tags: run(), ...work };
+	} finally {
+		globalThis.TextDecoder = Real;
+	}
+}
+const repeat = (part, n) => {
+	const out = new Uint8Array(part.length * n);
+	for (let i = 0; i < n; i++) out.set(part, i * part.length);
+	return out;
+};
+
+test('oversized tags: the work per file is limited, a title at the start is still read', () => {
+	const title2 = frame2('TT2', bytes([0], 'Song'));
+	const huge = bytes([0], 'Song', [0], repeat(bytes('a', [0]), 500000));
+	const comments = (list, n) => bytes(le32(1), 'v', le32(n), list);
+	const cases = {
+		'unknown frames': tag(2, 0, bytes(title2, repeat(frame2('XXX', bytes([1])), 200000))),
+		'text of separators': tag(3, 0, frame3('TIT2', huge)),
+		'unsynchronised text': tag(4, 0, frame4('TIT2', huge, [0, 0x02])),
+		'empty text frames': tag(2, 0, bytes(title2, repeat(frame2('TP1', bytes([0])), 200000))),
+		'pictures without a type': tag(3, 0, bytes(frame3('TIT2', bytes([0], 'Song')), repeat(frame3('APIC', bytes([0], 'x'.repeat(2000), [0])), 500))),
+		comments: bytes('fLaC', block(4, comments(bytes(le32(10), 'TITLE=Song', repeat(bytes(le32(1), 'x'), 200000)), 200001), true)),
+		'one long comment': bytes('fLaC', block(4, comments(bytes(le32(1000010), 'TITLE=Song', repeat(bytes([0]), 1000000)), 1), true)),
+		'comment blocks': bytes('fLaC', block(4, vorbisBlock('v', ['TITLE=Song'])), repeat(block(4, new Uint8Array(8)), 200000))
+	};
+	for (const [name, buf] of Object.entries(cases)) {
+		const { tags, calls, bytes: read } = decoding(() => parseTags(buf));
+		assert.match(tags.title, /^Song/, name);
+		assert.ok(calls <= 5000 && read <= 300000, `${name}: ${calls} decodings, ${read} bytes`);
+	}
+});
+
+test('a normal title is read in full, also behind many other frames and in UTF-16', () => {
+	const long = 'Ä'.repeat(200);
+	const body = bytes(...Array.from({ length: 300 }, (_, i) => frame3('PRIV', bytes([i & 0xff], 'x'))), frame3('TIT2', bytes([1], utf16le(long))));
+	assert.equal(parseTags(tag(3, 0, body)).title, long);
+	assert.equal(parseTags(tag(4, 0, frame4('TIT2', bytes([3], enc.encode('漢'.repeat(200)))))).title, '漢'.repeat(200));
+});
+
 /* ---------- Cleaning, reading from a Blob ---------- */
 
 test('cleanTags: control characters, length, year digits, empty → null', () => {

@@ -76,8 +76,15 @@ export function ratioParts(w, hgt) {
 	return null;
 }
 
+/* The attributes come from any file a visitor opens: no size is longer than this, a pattern never runs over more */
+const MAX_SIZE = 100;
+const short = v => {
+	const s = String(v ?? '').trim();
+	return s.length <= MAX_SIZE ? s : '';
+};
+
 /* '120', '120px', ' 120.5 px ' → number; '50%', '10em' → NaN */
-export const px = v => (/^\s*[\d.]+\s*(px)?\s*$/.test(v || '') ? parseFloat(v) : NaN);
+export const px = v => (/^[\d.]+\s*(?:px)?$/.test(short(v)) ? parseFloat(v) : NaN);
 
 /**
  * An SVG's own size from its root attributes: width/height in px, else its
@@ -88,6 +95,6 @@ export function svgSizeFromAttrs(width, height, viewBox) {
 	const w = px(width);
 	const hgt = px(height);
 	if (w > 0 && hgt > 0) return { w, h: hgt, box: false };
-	const vb = String(viewBox || '').trim().split(/[\s,]+/).map(Number);
+	const vb = short(viewBox).split(/[\s,]+/).map(Number);
 	return vb.length === 4 && vb[2] > 0 && vb[3] > 0 ? { w: vb[2], h: vb[3], box: true } : null;
 }

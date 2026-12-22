@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { i18n } from '../src/core/i18n.js';
-import { modules, HOOKS, localesDir, hooksOf } from '../src/core/modules.js';
+import { modules, HOOKS, localesDir, hooksOf, windowStyles } from '../src/core/modules.js';
 import { registry, createRegistry } from '../src/core/registry.js';
 import { consent } from '../src/core/consent.js';
 import { storage } from '../src/core/storage-registry.js';
@@ -365,4 +365,159 @@ test('modules: the config section is cleaned before the declared parts are regis
 	assert.equal(modules.config('cfg-first').label, '@cfg-first.cleaned');
 	assert.equal(storage.key('cfg-first').label, '@cfg-first.cleaned', 'a storage label getter sees the cleaned section');
 	assert.equal(storage.resetGroups().find(g => g.id === 'cfg-first')?.label, '@cfg-first.cleaned', 'so does a reset group');
+});
+
+test('modules: a stylesheet that failed to load is asked for again by the next windowStyles(), a loaded one is not', async () => {
+	const { emit } = await import('../src/core/bus.js');
+	const added = [];
+	let online = false;
+	globalThis.document = {
+		createElement: () => {
+			const link = new EventTarget();
+			link.remove = () => { link.removed = true; };
+			return link;
+		},
+		head: { append: link => {
+			added.push(link);
+			queueMicrotask(() => link.dispatchEvent(new Event(online ? 'load' : 'error')));
+		} }
+	};
+	try {
+		await modules.loadAll([{ kind: 'module', refs: [ref('styled-x', "export default { id: 'styled-x', windowStyles: ['https://x.test/styled-x.css'] };")] }], {});
+		const out = await warnings(() => windowStyles('styled-x'));
+		assert.ok(out.some(w => w.includes('styled-x.css') && w.includes('could not be loaded')), out.join('\n'));
+		assert.equal(added.length, 1);
+		assert.equal(added[0].removed, true, 'the failed <link> goes');
+		online = true;
+		await windowStyles('styled-x');
+		assert.equal(added.length, 2, 'asked for again');
+		assert.notEqual(added[1].removed, true);
+		await windowStyles('styled-x');
+		assert.equal(added.length, 2, 'once loaded, injected once');
+		/* only the stylesheet failed: the app's code is there, so opening a window asks for the styles alone */
+		await modules.loadAll([{ kind: 'app', refs: [ref('styled-y', "export default { id: 'styled-y', app: { kind: 'app', name: 'Y', load: () => ({ mount() {} }) }, windowStyles: ['https://x.test/styled-y.css'] };")] }], {});
+		online = false;
+		await quiet(() => registry.loadImpl('styled-y'));
+		assert.equal(registry.implReady('styled-y'), true);
+		assert.equal(added.length, 3);
+		online = true;
+		emit('window:open', { win: { app: registry.get('styled-y') } });
+		assert.equal(added.length, 4);
+	} finally {
+		delete globalThis.document;
+	}
+});
+
+test('wm: a window of a kind defined with load() asks for the windowStyles of its module as well', async () => {
+	const { emit } = await import('../src/core/bus.js');
+	const { defineKind } = await import('../src/wm/wm.js');
+	const added = [];
+	let online = false;
+	globalThis.document = {
+		createElement: () => Object.assign(new EventTarget(), { remove() {} }),
+		head: { append: link => {
+			added.push(link.href);
+			queueMicrotask(() => link.dispatchEvent(new Event(online ? 'load' : 'error')));
+		} }
+	};
+	const opened = kind => quiet(async () => {
+		/* a site app of that kind: it has no module of its own */
+		emit('window:open', { win: { app: { id: 'some-page', kind } } });
+		await new Promise(ok => setImmediate(ok));
+	});
+	try {
+		await modules.loadAll([{ kind: 'module', refs: [ref('styled-kinds', `export default {
+			id: 'styled-kinds', windowStyles: ['https://x.test/styled-kinds.css'],
+			setup(desk) {
+				desk.wm.defineKind('styled-lazy', { load: () => ({ mount() {} }) });
+				desk.wm.defineKind('styled-direct', { mount() {} });
+			}
+		}`)] }], { wm: { defineKind } });
+		await opened('styled-lazy');
+		assert.deepEqual(added, ['https://x.test/styled-kinds.css']);
+		online = true;
+		await opened('styled-lazy');
+		assert.equal(added.length, 2, 'it failed: asked for again');
+		await opened('styled-lazy');
+		assert.equal(added.length, 2, 'once loaded, injected once');
+		await opened('styled-direct');
+		await opened('web');
+		assert.equal(added.length, 2);
+	} finally {
+		delete globalThis.document;
+	}
+});
+
+test('modules: a setup() that never finishes is given up after a while — reported, withdrawn, the rest loads', async t => {
+	const { services } = await import('../src/core/services.js');
+	const { emit } = await import('../src/core/bus.js');
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const failed = [];
+	const stop = on('module:failed', e => failed.push(e));
+	let go = null;
+	globalThis.__jpkWait = new Promise(resolve => { go = resolve; });
+	globalThis.__jpkLate = [];
+	globalThis.__jpkHits = 0;
+	const errors = [];
+	const { error } = console;
+	console.error = (...a) => errors.push(a.map(String).join(' '));
+	try {
+		const running = modules.loadAll([{ kind: 'module', refs: [
+			ref('hangs', `export default {
+				id: 'hangs', app: { kind: 'app', name: 'Hangs' }, mount() {},
+				async setup(desk) {
+					desk.on('hangs:ping', () => { globalThis.__jpkHits++; });
+					await globalThis.__jpkWait;
+					globalThis.__jpkLate.push('goes on');
+					desk.provide('hangs-svc', {});
+					globalThis.__jpkLate.push('registered');
+				}
+			}`),
+			ref('after-hangs', "export default { id: 'after-hangs', async setup(desk) { await null; desk.provide('after-hangs-svc', {}); } };")
+		] }], Object.freeze({ provide: services.provide, on }));
+		for (let i = 0; i < 50 && !registry.has('hangs'); i++) await new Promise(ok => setImmediate(ok));
+		assert.equal(registry.has('hangs'), true, 'its setup() is running');
+		await new Promise(ok => setImmediate(ok));
+		assert.deepEqual(failed, [], 'not at once');
+		t.mock.timers.tick(10000);
+		await running;
+		assert.deepEqual(failed.map(f => f.id), ['hangs']);
+		assert.match(failed[0].reason, /setup\(\) did not finish/);
+		assert.ok(errors.some(e => e.includes("'hangs'") && e.includes('did not finish')), errors.join('\n'));
+		assert.equal(registry.has('hangs'), false, 'its app is withdrawn');
+		assert.equal(modules.isLoaded('hangs'), false);
+		assert.equal(modules.isLoaded('after-hangs'), true, 'the start goes on');
+		assert.equal(services.has('after-hangs-svc'), true);
+		emit('hangs:ping', {});
+		assert.equal(globalThis.__jpkHits, 0, 'its listener is gone');
+		/* the answer arrives after all: nothing it registers through desk counts any more */
+		go();
+		await new Promise(ok => setImmediate(ok));
+		assert.deepEqual(globalThis.__jpkLate, ['goes on']);
+		assert.equal(services.has('hangs-svc'), false);
+	} finally {
+		console.error = error;
+		stop();
+		delete globalThis.__jpkWait;
+		delete globalThis.__jpkLate;
+		delete globalThis.__jpkHits;
+	}
+});
+
+test('consent: a change made in another tab is the usual consent:change here', async () => {
+	const { emit } = await import('../src/core/bus.js');
+	const seen = [];
+	const stop = on('consent:change', e => seen.push({ ...e }));
+	consent.register({ id: 'other-tab', hosts: 'api.example.org' });
+	try {
+		emit('store:change', { name: 'consent-other-tab', external: true });
+		assert.deepEqual(seen, [{ id: 'other-tab', granted: false }]);
+		emit('store:change', { name: 'consent-other-tab', external: false });
+		emit('store:change', { name: 'consent-nobody', external: true });
+		emit('store:change', { name: 'notes', external: true });
+		assert.equal(seen.length, 1, 'only changes from another tab, only services known here');
+	} finally {
+		stop();
+		consent.unregister('other-tab');
+	}
 });

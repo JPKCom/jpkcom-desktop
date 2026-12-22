@@ -121,6 +121,42 @@ test('input: percent relative to the running value with + and −, else a hundre
 	assert.equal(run(['5', 'percent']).view.value, '0.05');
 });
 
+test('input: a finished value (percent, history, a result with its sign changed) is not typed on', () => {
+	const small = ['0', 'dec', '0', '0', '0', '0', '5', 'percent'];
+	assert.equal(run(small).view.value, '5e-7');
+	assert.equal(run([...small, 'back']).view.value, '5e-7', 'Backspace leaves it, as after "="');
+	assert.equal(run([...small, 'back', '+', '1', '=']).view.value, '1.0000005');
+	assert.equal(run([...small, '5']).view.value, '5');
+	assert.equal(run([...small, 'dec', '5']).view.value, '0.5');
+	assert.equal(run(['5', '0', 'percent', '3']).view.value, '3');
+	assert.equal(run(['5', '0', 'percent', '3', '4', 'back']).view.value, '3', 'the new number is typed as usual');
+	assert.equal(run(['2', '0', '0', '+', '1', '0', 'percent', '7', '=']).view.value, '207');
+	const loaded = keys => {
+		const calc = createCalc();
+		calc.load('1e+20');
+		return run(keys, calc).view.value;
+	};
+	assert.equal(loaded(['5']), '5');
+	assert.equal(loaded(['back']), '1e+20');
+	assert.equal(loaded(['neg']), '-1e+20', 'the sign still changes');
+	assert.equal(loaded(['neg', '5']), '5');
+	assert.equal(loaded(['*', '2', '=']), '2e+20', 'an operator goes on with it');
+	assert.equal(loaded(['clear', '7', '8', 'back']), '7');
+	assert.equal(run(['2', '+', '3', '=', 'neg']).view.value, '-5');
+	assert.equal(run(['2', '+', '3', '=', 'neg', '4']).view.value, '4');
+	/* A sign set before typing belongs to the number */
+	assert.equal(run(['5', '+', 'neg', '3', '=']).view.value, '2');
+});
+
+test('input: percent of a value that is none is an error, never NaN', () => {
+	for (const keys of ['0/0+5', '1/0+5', '1/0-5']) {
+		const { calc, view } = run([...keys, 'percent']);
+		assert.equal(view.value, null, keys);
+		assert.equal(run('7', calc).view.value, '7');
+		assert.equal(calc.view().expr, null);
+	}
+});
+
 test('input: sign, decimal point, backspace, clear', () => {
 	assert.equal(run(['5', 'neg']).view.value, '-5');
 	assert.equal(run(['neg', '3']).view.value, '-3');
@@ -201,6 +237,12 @@ test('cleanCalc: validates entries, keeps the newest max, rejects non-objects', 
 	assert.equal(cleanCalc(many, 5).history.length, 5);
 	/* historySize 0 keeps nothing (slice(-0) would have kept everything) */
 	assert.deepEqual(cleanCalc(many, 0), { history: [] });
+});
+
+test('cleanCalc: a calculation of any length stays in the history', () => {
+	const { last } = run([...Array.from({ length: 400 }, () => ['1', '2', '3', 'dec', '4', '5', '+']).flat(), '1', '=']);
+	assert.ok(last.result.e.length > 3000);
+	assert.deepEqual(cleanCalc({ history: [last.result] }), { history: [last.result] });
 });
 
 test('keepLast: the newest n, none for n = 0', () => {

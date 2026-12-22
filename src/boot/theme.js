@@ -178,6 +178,8 @@
      - "still loading" when nothing at all arrived for QUIET_MS. Every file that arrives starts the wait
        again, so a slow start that moves on shows nothing.
    A start that succeeds after all removes the notice.
+   A browser older than the style sheets need (docs/deploy.md §2 "Supported browsers") starts, but shows a
+   half-styled desktop: then a notice says so once the desktop is there, and the visitor may go on.
    The texts are here because the i18n files are among what may be missing: the two languages the
    project ships, English for every other one. */
 (() => {
@@ -186,12 +188,18 @@
 		en: {
 			failed: ['The desktop could not start.', 'Please check your connection and reload the page.'],
 			slow: ['The desktop is still loading.', 'This takes longer than usual. If nothing changes, reload the page.'],
-			reload: 'Reload'
+			old: ['This browser is too old for this desktop.', 'Some things may look wrong or not work. Please update the browser if you can.'],
+			failedOld: ['The desktop could not start.', 'This browser is too old for this desktop. Please update it.'],
+			reload: 'Reload',
+			goOn: 'Continue anyway'
 		},
 		de: {
 			failed: ['Der Desktop konnte nicht starten.', 'Bitte prüfe deine Verbindung und lade die Seite neu.'],
 			slow: ['Der Desktop lädt noch.', 'Das dauert länger als üblich. Wenn sich nichts ändert, lade die Seite neu.'],
-			reload: 'Neu laden'
+			old: ['Dieser Browser ist zu alt für diesen Desktop.', 'Manches sieht vielleicht falsch aus oder funktioniert nicht. Aktualisiere den Browser, wenn du kannst.'],
+			failedOld: ['Der Desktop konnte nicht starten.', 'Dieser Browser ist zu alt für diesen Desktop. Bitte aktualisiere ihn.'],
+			reload: 'Neu laden',
+			goOn: 'Trotzdem weiter'
 		}
 	};
 	let running = false;   // main.js has run
@@ -199,6 +207,20 @@
 	let notice = null;
 	let quiet = null;      // the timer of "still loading"
 	let arrivals = null;
+	let started = false;
+
+	/* The two youngest things the style sheets use without a fallback, asked of the browser itself and not
+	   of its name: a nested rule that begins with an element name (a browser with the first form of nesting
+	   drops it and knows '&' all the same) and :has() */
+	const tooOld = () => {
+		try {
+			const sheet = new CSSStyleSheet();
+			sheet.replaceSync('a { b { color: red } }');
+			return !sheet.cssRules[0].cssRules.length || !CSS.supports('selector(:has(a))');
+		} catch {
+			return true;
+		}
+	};
 
 	/* The language the desktop would start in — the order of detect() in src/core/i18n.js: ?lang=, the stored
 	   choice, the browser's languages, the default — as far as there is a text for it */
@@ -238,14 +260,15 @@
 		};
 		notice = make('div', 'boot-notice');
 		notice.lang = lang;
-		notice.setAttribute('role', kind === 'failed' ? 'alert' : 'status');
-		const reload = make('button', 'btn btn-primary', TEXTS[lang].reload);
-		reload.type = 'button';
-		reload.addEventListener('click', () => location.reload());
+		notice.setAttribute('role', kind.startsWith('failed') ? 'alert' : 'status');
+		const goOn = kind === 'old';
+		const button = make('button', 'btn btn-primary', TEXTS[lang][goOn ? 'goOn' : 'reload']);
+		button.type = 'button';
+		button.addEventListener('click', goOn ? hide : () => location.reload());
 		const [title, hint] = TEXTS[lang][kind];
 		/* the region first, its content next: screen readers announce what changes inside it */
 		document.body.prepend(notice);
-		notice.append(make('p', 'boot-notice-title', title), make('p', 'boot-notice-text', hint), reload);
+		notice.append(make('p', 'boot-notice-title', title), make('p', 'boot-notice-text', hint), button);
 	};
 
 	const stopWaiting = () => {
@@ -259,7 +282,7 @@
 		failed = true;
 		stopWaiting();
 		delete document.documentElement.dataset.boot;
-		show('failed');
+		show(tooOld() ? 'failedOld' : 'failed');
 	};
 
 	const wait = () => {
@@ -269,9 +292,12 @@
 	};
 
 	const done = () => {
+		if (started) return;
+		started = true;
 		stopWaiting();
 		hide();
 		removeEventListener('error', onError, true);
+		if (tooOld()) show('old');
 	};
 
 	const onError = e => {

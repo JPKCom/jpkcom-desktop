@@ -12,8 +12,9 @@
 - [ ] `npm test`
 - [ ] `npm run i18n:check`
 - [ ] `npm run icons:check` (after `npm run icons` if icons changed)
+- [ ] `npm run preload:check` (after `npm run preload` if an import, a descriptor's `styles`/`i18n`, a module or an app changed)
 - [ ] `node tools/validate-manifest.mjs`
-- [ ] `node tools/browser-check.mjs …` (options / scenario: …)
+- [ ] `node tools/browser-check.mjs --scenario tests/browser/smoke.mjs`, for layout changes with `--mobile` too (other options / scenarios: …)
 
 ## Checklist
 

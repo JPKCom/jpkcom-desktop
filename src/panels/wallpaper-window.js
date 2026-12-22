@@ -7,6 +7,7 @@
 
 import Desk from '../core/api.js';
 import { wallpaperKey, gradientCss, DIRS } from './pure.js';
+import { release } from './pure-window.js';
 import { FALLBACK, colors, gradients, images, offered, views, build, set, get } from './wallpaper.js';
 
 const { h, t, L } = Desk;
@@ -116,4 +117,4 @@ function renderWallpaper() {
 	return root;
 }
 
-export default { render: renderWallpaper };
+export default { render: renderWallpaper, unmount: win => release(views, win) };

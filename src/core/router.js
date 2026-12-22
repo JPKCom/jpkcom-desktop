@@ -2,7 +2,8 @@
 
    Where does a link go?
      external origin          → new tab (noopener)
-     same origin, routed      → an app window (config.site.routes, collection base paths)
+     same origin, routed      → an app window (config.site.routes, collection base paths), at the
+                                linked location when the app accepts it (wm.acceptUrl)
      same origin, a file      → new tab (any extension except .html/.htm)
      same origin, a page      → the page app with the longest matching URL prefix (Reader),
                                 else config.site.defaultPageApp, else a new tab
@@ -32,9 +33,10 @@ const PATH_SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
  *   origin     location.origin of the page
  *   root       absolute URL of the installation folder (env.ROOT)
  *   reserved   folders that never open as a page (config.vault.dir): root-relative or root-absolute
+ *   accept(app, path, from)   may the app open at this location? → path | null (wm.acceptUrl)
  *   launch(id, opts), openTab(href)   side effects (injected)
  */
-export function createRouter({ registry: reg, site, origin, root, reserved = [], launch = () => false, openTab = () => {} }) {
+export function createRouter({ registry: reg, site, origin, root, reserved = [], accept = () => null, launch = () => false, openTab = () => {} }) {
 	const hosts = new Set((site.hosts ?? []).map(h => String(h).toLowerCase()));
 	const rootPath = new URL(root).pathname;
 
@@ -158,11 +160,28 @@ export function createRouter({ registry: reg, site, origin, root, reserved = [],
 	}
 
 	/**
+	 * What a routed app is launched with: { url } when the link goes to a location of its own there
+	 * that the app accepts — nothing for a start page (in any language) or a refused one: the app
+	 * opens as from the dock.
+	 */
+	function linkOpts(id, url, from) {
+		const app = reg.get(id);
+		const target = app?.alias ? reg.get(app.alias) ?? app : app;
+		if (!target) return undefined;
+		const starts = typeof target.url === 'string' ? [target.url] : Object.values(target.url ?? {});
+		if (starts.some(s => resolveUrl(s)?.href === url.href)) return undefined;
+		const own = accept(target, url.pathname + url.search + url.hash, from);
+		return own ? { url: own } : undefined;
+	}
+
+	/**
 	 * Opens any link the way the desktop would. false when it is not an http(s)
 	 * link. A route or page app that cannot open now (its module is missing)
 	 * falls back to a new tab, so a link never goes nowhere.
+	 * from: 'launch' (a link inside the desktop) or 'link' (the address bar: anyone can
+	 * write it) — the app decides by it whether it opens at the linked location (accept).
 	 */
-	function openUrl(raw, base = root) {
+	function openUrl(raw, base = root, from = 'launch') {
 		const url = resolveUrl(raw, base);
 		if (!url || !/^https?:$/.test(url.protocol)) return false;
 		if (isExternal(url)) {
@@ -170,7 +189,7 @@ export function createRouter({ registry: reg, site, origin, root, reserved = [],
 			return true;
 		}
 		const r = route(url);
-		if (r.app && launch(r.app) !== false) return true;
+		if (r.app && launch(r.app, linkOpts(r.app, url, from)) !== false) return true;
 		if (!r.tab && !r.app) {
 			const app = pageApp(url.pathname);
 			if (app && launch(app.id, { url: url.pathname + url.search + url.hash }) !== false) return true;
@@ -337,6 +356,7 @@ export const router = createRouter({
 	origin: typeof location !== 'undefined' ? location.origin : new URL(ROOT).origin,
 	root: ROOT,
 	reserved: [config.vault?.dir],
+	accept: (app, path, from) => service('wm')?.acceptUrl?.(app, path, from) ?? null,
 	launch,
 	openTab
 });

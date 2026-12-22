@@ -289,5 +289,46 @@ export function findMatches(text, re, max = MAX_MATCHES) {
 /** In plain mode the replacement is literal, so '$' must not act as a pattern */
 export const replacement = (text, regex) => (regex ? text : text.replace(/\$/g, '$$$$'));
 
+/* The new text of one match: a replacement template as String.replace() reads it ($$ $& $` $' $1 $<name>) */
+function expand(to, m, text) {
+	const end = m.index + m[0].length;
+	return to.replace(/\$(?:([$&`'])|(\d\d?)|<([^>]*)>)/g, (all, sign, digits, name) => {
+		if (sign) return { $: '$', '&': m[0], '`': text.slice(0, m.index), "'": text.slice(end) }[sign];
+		if (name !== undefined) return m.groups ? (m.groups[name] ?? '') : all;
+		/* '$12' is group 12, or group 1 and a '2' when there are fewer */
+		const isGroup = n => n > 0 && n < m.length;
+		if (isGroup(Number(digits))) return m[Number(digits)] ?? '';
+		return digits.length === 2 && isGroup(Number(digits[0])) ? (m[Number(digits[0])] ?? '') + digits[1] : all;
+	});
+}
+
+/** What the match of re at start…end becomes (to: from replacement()), or null when there is none. The
+    pattern sees the whole text, so lookaheads and lookbehinds work */
+export function replaceMatch(text, re, start, end, to) {
+	const here = new RegExp(re.source, re.flags.replace('g', 'y'));
+	here.lastIndex = start;
+	const m = here.exec(text);
+	return m && start + m[0].length === end ? expand(to, m, text) : null;
+}
+
+/** Every non-empty match replaced → { text, n } (n: how many; without the limit of the search) */
+export function replaceMatches(text, re, to) {
+	const out = [];
+	let at = 0;
+	let n = 0;
+	let m;
+	re.lastIndex = 0;
+	while ((m = re.exec(text))) {
+		if (m[0] === '') {
+			re.lastIndex++;
+			continue;
+		}
+		out.push(text.slice(at, m.index), expand(to, m, text));
+		at = re.lastIndex;
+		n++;
+	}
+	return { text: n ? out.join('') + text.slice(at) : text, n };
+}
+
 /** Binary data? A NUL character does not occur in text files */
 export const isBinary = text => text.includes('\u0000');

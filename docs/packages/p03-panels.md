@@ -83,7 +83,9 @@ stored choice is kept), `unregister(id) → boolean` (module motifs only), `set(
 items for a context menu), `motifs() → [{ id, name }]`, `keyOf(value)`, `open()`.
 
 **`backup`**: `download()`, `snapshot()`, `open()`. **`trash`**: `add(type, title, data) → boolean`
-(`false`: the item could not be stored and is not in the bin — the caller keeps it and says so),
+(`false`: the item is not in the bin — it could not be stored, or a removal of several items in one go has filled
+the bin; the caller keeps it and says so. A full bin, `config.trash.max`, makes room for one deleted item by dropping
+its oldest; of several added in the same task only the first does that),
 `count()`, `list()`, `putBack(id) → Promise<boolean>`, `purge(id)`, `empty()`, `askEmpty() → Promise` (opens the
 window and asks once its content is there; resolves when the question is answered), `open()`. **`about`**, **`help`**: `open()`. **`install`**: `state`
 (`'installed' | 'offer' | 'share' | 'menu' | 'off'`), `enabled`, `run()`.
@@ -127,13 +129,13 @@ Rows whose service is missing are left out, so the section list follows what is 
 | Event | Payload | When |
 |---|---|---|
 | `theme:change` | `{ theme, resolved, accent }` | theme or accent changed, or the system scheme changed while `auto` |
-| `wallpaper:change` | `{ value }` | `wallpaper.set()` |
+| `wallpaper:change` | `{ value }` | `wallpaper.set()`, a choice or reset in another tab (this one follows and writes nothing back) |
 | `trash:change` | `{ count }` | any change of the trash (also from another tab) |
 | `install:change` | `{ state }` | **new**: install offer arrived/used, app installed, display mode changed |
-| `install:update` | `{}` | **new**: the service worker has a new version ready (`desk:update`); a banner (`notifyBanner`, `settings.updateReady`/`updateReadyHint`, run = reload) is shown once per page |
+| `install:update` | `{}` | **new**: the service worker has a new version ready (`desk:update`); a banner (`notifyBanner`, `settings.updateReady`/`updateReadyHint`, run = reload) comes with each message, never two at once, and again in the new language after a language switch (which clears all banners) |
 
 Listened to: `store:change`, `storage:reset`, `storage:groups`, `consent:change`, `consent:register`, `service:provide`,
-`module:loaded`, `module:failed`, `dock:change`, `vault:change`, `install:change`, `env:motion`.
+`module:loaded`, `module:failed`, `dock:change`, `vault:change`, `install:change`, `env:motion`, `env:compact`.
 
 ## Config keys
 
@@ -243,7 +245,13 @@ the id in `config.wallpaper.motifs`.
   `config.about.copyright` — no personal rows of the original. The author's name keeps the original's
   language spans (`fr` "Jean Pierre", `de` "Kolb"): the translated sentence is built with a sentinel in
   place of the name and split there, so no translated fragments are put together.
-- **Help**: rows appear only for parts that are loaded; neutral wording (window controls, Search);
+- **Partial reset**: the windows come back after the restart unless the group `session` (or everything) was chosen:
+  the session is saved before the windows close and written again as the page goes; the windows of an app whose
+  module's data was reset come back without their stored `state` (`pure-window.js` `windowsAfterReset()`).
+- **Closed panels are released**: `unmount` takes the panel out of `views` (`release()`), so a closed window is not
+  kept until the next change.
+- **Help**: rows appear only for parts that are loaded — and only what works here: moving, resizing and zooming not
+  in compact mode (redrawn on `env:compact`), sorting the Dock only with a fine pointer; neutral wording (window controls, Search);
   the keyboard list is generated from `shortcuts.list()` (its `display`); the overview row names its
   keys ("F3 or Ctrl+↑ …, Ctrl+^ switches to the next window") from the same list. Two rows (new) say how
   Tab leaves the apps that take it over: the editor (Esc, then Tab) and the terminal (Tab on an empty

@@ -100,9 +100,12 @@ example.org {
 
 	# Error answers (a missing file): the security headers set above stay on the response;
 	# answering here lets the deferred "-Server" run as well. The Content-Type line replaces
-	# the type that a matcher above set for the missing path (a missing .json is plain text)
+	# the type that a matcher above set for the missing path (a missing .json is plain text),
+	# the Cache-Control line its caching: a picture that is uploaded later must not stay
+	# missing for a day in a browser or CDN that asked for it before
 	handle_errors {
 		header -Server
+		header Cache-Control "no-cache"
 		header Content-Type "text/plain; charset=utf-8"
 		respond "{err.status_code} {err.status_text}" {err.status_code}
 	}

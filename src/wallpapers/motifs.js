@@ -79,16 +79,20 @@ export default [
 			s('circle', { cx: 800, cy: 450, r: 300, fill: 'none', stroke: '#fff', 'stroke-width': 3, opacity: 0.35, 'stroke-linecap': 'round', 'stroke-dasharray': '470 2000', transform: 'rotate(-120 800 450)' }))
 	},
 	{
-		/* Sky, sun and sea live in the SVG so the horizon stays aligned at any aspect ratio */
+		/* Sky, sun and sea live in the SVG so the horizon stays aligned at any aspect ratio.
+		   The icon columns lie on the sky's sides: there even its brightest colour carries white
+		   labels (4.5:1); the bright glow stays around the sun in the middle */
 		id: 'horizon',
 		name: '@wallpaper.motif.horizon',
 		bg: '#120f2a',
 		build: u => root(
 			s('defs', {},
-				s('linearGradient', { id: `${u}k`, x1: 0, y1: 0, x2: 0, y2: 1 }, stop(0, '#14123a'), stop(0.5, '#3d2466'), stop(0.82, '#b04f6b'), stop(1, '#f0a262')),
+				s('linearGradient', { id: `${u}k`, x1: 0, y1: 0, x2: 0, y2: 1 }, stop(0, '#14123a'), stop(0.5, '#3d2466'), stop(0.82, '#b04f6b'), stop(1, '#b5592f')),
+				s('radialGradient', { id: `${u}g` }, stop(0, '#f0a262', 0.95), stop(0.5, '#f0a262', 0.6), stop(1, '#f0a262', 0)),
 				s('linearGradient', { id: `${u}n`, x1: 0, y1: 0, x2: 0, y2: 1 }, stop(0, '#ffd27a'), stop(1, '#ff7a59')),
 				s('clipPath', { id: `${u}c` }, s('rect', { width: 1600, height: 740 }))),
 			s('rect', { width: 1600, height: 740, fill: `url(#${u}k)` }),
+			s('ellipse', { cx: 800, cy: 740, rx: 430, ry: 260, fill: `url(#${u}g)`, 'clip-path': `url(#${u}c)` }),
 			s('circle', { cx: 800, cy: 740, r: 180, fill: `url(#${u}n)`, 'clip-path': `url(#${u}c)` }),
 			s('rect', { y: 740, width: 1600, height: 260, fill: '#120f2a' }),
 			Array.from({ length: 8 }, (_, i) => {

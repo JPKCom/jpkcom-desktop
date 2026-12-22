@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import {
 	fold, parse, distance, nearest, commonPrefix, resolve, completeLine, cleanState, pushHistory, historyLine,
 	cleanConfig, cleanDoh, fillTemplate, cleanFiles, isSafeHref, inlineParts, markdownRows, human, isRelPath, MAX_LINE,
-	MAN_VARS, isTextPath, MAX_MAN_SOURCES, expandMan, manPlan, hasManual, manLookup, manMiss, isHtmlType, manOutcome
+	MAN_VARS, isTextPath, MAX_MAN_SOURCES, expandMan, manPlan, hasManual, manLookup, manMiss, isHtmlType, manOutcome,
+	cutText, MAX_FETCH, MAX_LINES, MAX_ROWS
 } from '../src/apps/terminal/lib.js';
 import { cleanMan } from '../src/core/man.js';
 import { createCommands, cleanDef, textOf } from '../src/apps/terminal/registry.js';
@@ -31,6 +32,9 @@ test('fold and parse: accents and case do not matter, quotes keep spaces', () =>
 	assert.equal(fold('Straße'), 'strasse', 'the same rule as Search and Catalog');
 	assert.deepEqual(parse('open  "My App"  x'), ['open', 'My App', 'x']);
 	assert.deepEqual(parse("echo 'a b' c"), ['echo', 'a b', 'c']);
+	/* an apostrophe or a quote within a word is a character like any other */
+	assert.deepEqual(parse("echo 'tis fine, isn't it"), ['echo', "'tis", 'fine,', "isn't", 'it']);
+	assert.deepEqual(parse('echo 5"x3" "a b" ""'), ['echo', '5"x3"', 'a b', '']);
 	assert.deepEqual(parse(''), []);
 	assert.deepEqual(parse(null), []);
 });
@@ -81,6 +85,7 @@ test('cleanState: validates the stored history', () => {
 	assert.deepEqual(cleanState({ history: ['a'] }, 0).history, []);
 	assert.equal(cleanState({ last: -5 }).last, null);
 	assert.equal(cleanState({ last: Infinity }).last, null);
+	assert.equal(cleanState({ last: 1e300 }).last, null, 'no date holds it');
 });
 
 test('pushHistory: trims, no duplicate in a row, keeps size lines', () => {
@@ -614,6 +619,36 @@ test('df rows and table, areaUse', () => {
 	assert.deepEqual(areaUse(area), [{ key: 'k1', size: 5 }, { key: 'kk2', size: 3 }]);
 	assert.equal(areaUse({ get length() { throw new Error('blocked'); } }), null);
 	assert.equal(AREA_QUOTA, 5242880);
+});
+
+test('quoted words mean the same in every command', async () => {
+	const said = [];
+	const io = new Proxy({}, { get: (_, k) => (...a) => { said.push([k, a[0]]); return () => {}; } });
+	const shell = { cwd: () => '', commands: { get: name => (name === 'ls' ? { name: 'ls', def: { help: 'List' } } : undefined), names: () => [] } };
+	const type = async (def, line) => {
+		said.length = 0;
+		const [name, ...args] = parse(line);
+		await def.run(args, io, { name, rest: line.replace(/^\S+\s*/, ''), line, shell });
+		return said.map(([, text]) => String(text)).join('\n');
+	};
+	const fs = fsCommands(cleanConfig({}));
+	assert.equal(await type(core.echo, 'echo "hello  world"  again'), 'hello  world again');
+	for (const [def, line, plain] of [[fs.man, 'man "ls"', 'man ls'], [fs.open, 'open "No App"', 'open No App'], [fs.cat, 'cat \'no file\'', 'cat no file']]) {
+		assert.equal(await type(def, line), await type(def, plain), line);
+	}
+	assert.match(await type(fs.man, 'man "ls"'), /^LS\(1\)/);
+	const src = f => readFileSync(new URL(`../src/apps/terminal/commands/${f}.js`, import.meta.url), 'utf8');
+	for (const f of ['core', 'fs', 'sys', 'browser', 'storage', 'net', 'eggs']) assert.doesNotMatch(src(f), /\(args, io, \{[^}]*\brest\b/, `${f}.js reads args`);
+});
+
+test('cutText: the start of a very long text, by characters and by lines', () => {
+	assert.deepEqual(cutText('a\nb'), { text: 'a\nb', cut: false });
+	const chars = cutText('x'.repeat(MAX_FETCH + 1));
+	assert.deepEqual([chars.text.length, chars.cut], [MAX_FETCH, true]);
+	const lines = cutText('y\n'.repeat(MAX_LINES + 5));
+	assert.deepEqual([lines.text, lines.cut], ['y\n'.repeat(MAX_LINES), true]);
+	assert.equal(cutText('y\n'.repeat(MAX_LINES)).cut, false);
+	assert.ok(MAX_LINES < MAX_ROWS, 'the output keeps the whole text');
 });
 
 test('eggs: hidden, the teapot instead of a site page', () => {

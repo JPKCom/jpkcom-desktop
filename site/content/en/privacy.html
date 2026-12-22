@@ -25,6 +25,9 @@
 
 <h2 id="browser">What stays in your browser</h2>
 <p>The desktop sets no cookies and uses no tracking. Your preferences (language, mode, wallpaper, Dock) and the content of the apps (notes, tasks, editor documents, calculator history) are stored in your browser's local storage — on your device only. They never reach the server. Settings → Reset deletes them; Settings → Data → Backup saves them as a file.</p>
+<p>The desktop also notes in the session storage of the tab that its start screen has been shown. The browser deletes this note when you close the tab.</p>
+<p>So that the desktop starts quickly and also works without a connection, a service worker keeps a copy of the desktop's files and of the pages you have read in your browser's Cache Storage. Settings → Reset → Offline copies deletes it. [Remove this paragraph if you have switched the offline copy off: <code>pwa.enabled: false</code>.]</p>
+<p>[Only if your site uses the vault for private bookmarks: If you choose to stay logged in on this device, your browser stores your user name and a key in IndexedDB. The key cannot be exported, and your password is not stored. The <code>logout</code> command in the terminal or Settings → Reset → Private bookmarks deletes both.]</p>
 
 <h2 id="services">Online services</h2>
 <p>Some features can fetch data from other servers. They are off unless the site offers them, and each one asks for your consent before its first request; Settings → Online services withdraws it. When you agree, the provider receives your IP address and the usual browser details. [List the services you offer, for example:]</p>

@@ -52,6 +52,18 @@ test('SVG size: width/height in px, else the viewBox', () => {
 	assert.equal(svgSizeFromAttrs(null, null, null), null);
 });
 
+test('SVG size: hostile attribute values take no noticeable time', () => {
+	for (const n of [1000, 200000]) {
+		for (const v of [`1${' '.repeat(n)}x`, `${' '.repeat(n)}x`, `${'1'.repeat(n)}x`, `1${' '.repeat(n)}px${' '.repeat(n)}x`, '1 '.repeat(n)]) {
+			const from = performance.now();
+			assert.equal(svgSizeFromAttrs(v, v, v), null, JSON.stringify(v.slice(0, 12)));
+			const ms = performance.now() - from;
+			assert.ok(ms < 200, `${JSON.stringify(v.slice(0, 12))} ${n}: ${Math.round(ms)} ms`);
+		}
+	}
+	assert.deepEqual(svgSizeFromAttrs(`${' '.repeat(50)}120.5 px\n`, '80', null), { w: 120.5, h: 80, box: false }, 'space around the value does not count');
+});
+
 test('blob type of a device picture: a known image type, else octet-stream', () => {
 	assert.equal(blobType('image/png', 'a.png'), 'image/png');
 	assert.equal(blobType('', 'logo.SVG'), 'image/svg+xml');
@@ -90,6 +102,18 @@ async function viewerKind() {
 	return kinds;
 }
 const winWith = current => ({ state: { viewer: { current } } });
+
+test('viewer: a drop opens eight pictures, one more on the viewer window', async () => {
+	const { default: viewer } = await import('../src/modules/viewer/index.js');
+	const { provide } = await import('../src/core/services.js');
+	const { max } = viewer.files.image;
+	assert.equal(max({ target: null }), 8);
+	assert.equal(max(), 8);
+	provide('wm', { get: id => (id === 'viewer' ? { app: { id } } : null) });
+	const at = app => ({ closest: sel => (sel === '.win-viewer' && app ? { dataset: { app } } : null) });
+	assert.equal(max({ target: at(null) }), 8, 'somewhere else');
+	assert.equal(max({ target: at('viewer') }), 9);
+});
 
 test('viewer: no "copy link" while a device file shows (canLink)', async () => {
 	const kinds = await viewerKind();

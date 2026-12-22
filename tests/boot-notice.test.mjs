@@ -30,8 +30,9 @@ class El {
 }
 class ScriptEl extends El {}
 
-/** main: what import() of main.js gives once the page has loaded — null: it ran; an Error: it could not run */
-function page({ config, languages = ['en-GB'], search = '', stored = {}, main = null } = {}) {
+/** main: what import() of main.js gives once the page has loaded — null: it ran; an Error: it could not run.
+    css: what the browser makes of a rule nested under an element name, and whether it knows :has() */
+function page({ config, languages = ['en-GB'], search = '', stored = {}, main = null, css = { nested: [{}], has: true } } = {}) {
 	const win = new EventTarget();
 	const timers = new Map();
 	let id = 0;
@@ -45,6 +46,10 @@ function page({ config, languages = ['en-GB'], search = '', stored = {}, main = 
 		navigator: { languages }, location: { search, reload: () => state.reloads++ },
 		localStorage: { getItem: k => stored[k] ?? null }, sessionStorage: { getItem: () => null },
 		matchMedia: () => ({ matches: false }),
+		CSSStyleSheet: class {
+			replaceSync() { this.cssRules = [{ cssRules: css.nested }]; }
+		},
+		CSS: { supports: () => css.has },
 		addEventListener: win.addEventListener.bind(win),
 		/* Node.js 24 reads only the object form of the option here; browsers take the boolean as well */
 		removeEventListener: (type, fn, capture) => win.removeEventListener(type, fn, { capture: capture === true }),
@@ -168,4 +173,31 @@ test('boot notice: the language is the one the desktop would start in, English w
 	assert.equal(langOf({ languages: ['fr', 'de'], config: { languages: ['fr', 'de'] } }), 'en', 'a French desktop: no text here');
 	assert.equal(langOf({ languages: ['fr'], config: { defaultLang: 'de' } }), 'de');
 	assert.equal(langOf({ languages: ['de'], config: { languages: 7, namespace: null } }), 'de');
+});
+
+test('boot notice: a browser too old for the style sheets is told so once the desktop runs — the visitor may go on', async () => {
+	const START = p => { p.report('running'); p.report('ready'); };
+	for (const css of [{ nested: undefined, has: false }, { nested: [], has: true }, { nested: [{}], has: false }]) {
+		const p = page({ css });
+		assert.equal(p.notice, null, 'not before the desktop is there');
+		START(p);
+		assert.match(p.text, /too old for this desktop.*Continue anyway/);
+		assert.equal(p.notice.attributes.role, 'status');
+		p.notice.children.at(-1).listeners.click();
+		assert.equal(p.notice, null);
+		assert.equal(p.state.reloads, 0);
+		await p.load();
+		assert.equal(p.notice, null, 'said once');
+	}
+	const p = page();
+	START(p);
+	assert.equal(p.notice, null, 'a browser that knows both');
+});
+
+test('boot notice: a browser too old to start at all is told to update, not to check the connection', async () => {
+	const p = page({ css: { nested: undefined, has: false }, main: new SyntaxError('unexpected token'), languages: ['de'] });
+	await p.load();
+	assert.match(p.text, /konnte nicht starten.*Browser ist zu alt.*Neu laden/);
+	assert.doesNotMatch(p.text, /Verbindung/);
+	assert.equal(p.notice.attributes.role, 'alert');
 });

@@ -11,7 +11,8 @@
    `requires` → load all i18n namespaces → inject all stylesheets (<link>, the
    CSP allows style-src 'self') → per module: register apps, storage keys,
    reset groups, trash types, consent services and contributions → setup().
-   A module that fails at any step is reported and skipped; the rest load.
+   A module that fails at any step is reported and skipped; the rest load. So is one whose setup() is not
+   done after SETUP_LIMIT_MS: setups run one after another, and the start waits for each.
    A descriptor with `locales` (a folder inside its own folder) has its namespaces read from
    there (i18n addSource), unless the core or another module already uses the namespace.
    An app definition with `load` (a function that imports the app's window file) keeps its window
@@ -30,7 +31,7 @@ import { ROOT } from './env.js';
 import { config } from './config.js';
 import { i18n, addSource } from './i18n.js';
 import { registry } from './registry.js';
-import { emit } from './bus.js';
+import { on, emit } from './bus.js';
 import { registerKey, registerGroup, registerTrash, removeModule as dropStorage } from './storage-registry.js';
 import { register as registerService, removeModule as dropServices } from './consent.js';
 import { deepFreeze } from './config.js';
@@ -177,6 +178,12 @@ export function hooksOf(value, appId) {
  */
 export const windowStyles = id => Promise.all((windowStyleSets.get(id) ?? []).map(injectStyle)).then(() => {});
 
+/* An app whose code is loaded but whose stylesheet failed: nothing calls windowStyles() for it again, so
+   every window it opens does (nothing to do once they are in); window kinds do the same in src/wm/wm.js */
+on('window:open', ({ win } = {}) => {
+	if (win?.app?.module) windowStyles(win.app.module);
+});
+
 /** The loader the registry calls for an app with load(): its hooks and the module's windowStyles, together */
 function lazyLoader(d, load, appId) {
 	return () => Promise.all([Promise.resolve().then(load), windowStyles(d.id)]).then(([value]) => hooksOf(value, appId));
@@ -221,6 +228,9 @@ function injectStyle(href) {
 		link.addEventListener('load', done, { once: true });
 		link.addEventListener('error', () => {
 			console.warn(`[modules] stylesheet ${href} could not be loaded`);
+			/* asked for again by the next windowStyles(), like the window code of a load() that failed */
+			styleLinks.delete(href);
+			link.remove();
 			resolve();
 		}, { once: true });
 		setTimeout(done, 3000);
@@ -261,6 +271,40 @@ function validate(mod, ref, url) {
 		}
 	}
 	return out;
+}
+
+/* How long the start waits for one setup() — as long as the boot cover stays at most (boot/main.js) */
+const SETUP_LIMIT_MS = 10000;
+
+/**
+ * Runs a module's setup(). One that is not done after SETUP_LIMIT_MS (it waits for an answer that never
+ * comes) throws, so the module is withdrawn like one that failed. Its code may still go on later, when the
+ * undo log is another module's: from then on reading anything from the desk it was given throws, which
+ * usually ends it before it registers more. Parts it took from the desk before the wait — setup({ wm,
+ * provide }) — and a Desk it imported itself still work: what it registers through them stays.
+ */
+async function runSetup(d, desk) {
+	let givenUp = false;
+	const error = () => new Error(`setup() did not finish within ${SETUP_LIMIT_MS / 1000} s — the desktop goes on without '${d.id}'`);
+	const own = desk && typeof desk === 'object' ? new Proxy(desk, {
+		get(target, key) {
+			if (givenUp) throw error();
+			return target[key];
+		}
+	}) : desk;
+	const done = d.setup?.(own);
+	if (typeof done?.then !== 'function') return;
+	let timer = null;
+	try {
+		await Promise.race([done, new Promise((_, fail) => {
+			timer = setTimeout(() => {
+				givenUp = true;
+				fail(error());
+			}, SETUP_LIMIT_MS);
+		})]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /**
@@ -331,7 +375,7 @@ export async function loadAll(groups, desk) {
 			registerParts(d);
 			beginSetup(d.id);
 			try {
-				await d.setup?.(desk);
+				await runSetup(d, desk);
 			} finally {
 				endSetup();
 			}

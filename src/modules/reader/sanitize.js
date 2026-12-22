@@ -85,6 +85,10 @@ const SVG_ATTRS = new Set(['viewbox', 'xmlns', 'xmlns:xlink', 'version', 'preser
 	'font-weight', 'font-style', 'letter-spacing', 'dx', 'dy', 'visibility', 'display', 'vector-effect', 'shape-rendering',
 	'focusable', 'aria-hidden', 'href', 'xlink:href']);
 
+/* The SVG attributes above that take a reference. Browsers parse them as CSS, so only the forms
+   rewriteUrlRefs() knows get through */
+const REF_ATTRS = new Set(['fill', 'stroke', 'clip-path', 'mask', 'marker-start', 'marker-mid', 'marker-end']);
+
 const IDREF_ATTRS = new Set(['aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant',
 	'aria-details', 'aria-errormessage', 'aria-flowto', 'for', 'headers']);
 const URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'poster', 'cite']);
@@ -109,21 +113,28 @@ export function mapClasses(value) {
 export const prefixIdrefs = (value, prefix) => String(value ?? '').split(/\s+/).filter(Boolean).map(v => prefix + v).join(' ');
 
 /* Attribute values come from foreign pages: limits, and patterns that take linear time for any input */
-const MAX_URL_REF = 1000;      // a value with url(): a reference and a fallback
+const MAX_URL_REF = 1000;      // a value with url() or another function: a reference and a fallback
 const MAX_SRCSET = 20000;      // many candidates with long signed URLs
 const SPACE = /\s/;
 /* url(#x), url('#x'): the unquoted part is trimmed later, so no two neighbours match the same spaces */
 const URL_REF = /url\s*\((?:([^'"()]*)|\s*(['"])([^'"()]*)\2\s*)\)/gi;
 
+/* The other functions such a value may use: colours, basic shapes, arithmetic, a custom property. None of
+   them names a file, and what stands inside is checked like the rest */
+const REF_FUNCTIONS = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color',
+	'color-mix', 'light-dark', 'circle', 'ellipse', 'inset', 'polygon', 'rect', 'xywh', 'calc', 'min', 'max', 'clamp', 'var']);
+
 /**
  * SVG paint/clip/mask/marker values: url(#x) → url(#<prefix>x); any other url()
  * (another document, data:, javascript:), one that is not closed and an overlong
- * value with url() → null (the attribute goes).
+ * value → null (the attribute goes). So does everything that could name a file in
+ * another way: an escape (never decoded), a text in quotes, a function that is not
+ * in REF_FUNCTIONS (image-set(), src(), …).
  */
 export function rewriteUrlRefs(value, prefix) {
 	const v = String(value ?? '');
-	if (!/url\s*\(/i.test(v)) return /javascript:/i.test(v) ? null : v;
-	if (v.length > MAX_URL_REF) return null;
+	if (!/[(\\'"]/.test(v)) return /javascript:/i.test(v) ? null : v;
+	if (v.length > MAX_URL_REF || v.includes('\\')) return null;
 	let bad = false;
 	const out = v.replace(URL_REF, (m, bare, q, quoted) => {
 		const ref = (bare ?? quoted).trim();
@@ -133,7 +144,9 @@ export function rewriteUrlRefs(value, prefix) {
 		}
 		return `url(#${prefix}${ref.slice(1)})`;
 	});
-	return bad || /url\s*\(/i.test(v.replace(URL_REF, '')) ? null : out;
+	const rest = v.replace(URL_REF, ' ');
+	if (bad || /['"]/.test(rest)) return null;
+	return (rest.match(/[\w-]*\(/g) ?? []).every(f => REF_FUNCTIONS.has(f.slice(0, -1).toLowerCase())) ? out : null;
 }
 
 /**
@@ -251,7 +264,7 @@ function cleanAttributes(el, svg, ctx) {
 			else attr.value = next;
 		} else if (svg ? SVG_ATTRS.has(name) : own?.includes(name)) {
 			if (svg) {
-				const next = rewriteUrlRefs(value, ctx.prefix);
+				const next = REF_ATTRS.has(name) ? rewriteUrlRefs(value, ctx.prefix) : /url\s*\(|javascript:/i.test(value) ? null : value;
 				if (next == null) drop();
 				else if (next !== value) attr.value = next;
 			}
@@ -274,6 +287,16 @@ function verdict(el) {
 	return ALLOW.has(tag) ? 'keep' : 'unwrap';
 }
 
+/** Moves every child of from to the end of to, one by one: a call takes only some ten thousand arguments,
+    a long flat page has more children */
+export function moveChildren(from, to) {
+	while (from.firstChild) to.append(from.firstChild);
+	return to;
+}
+
+/** Puts the children of an element in its place */
+export const unwrap = el => el.replaceWith(moveChildren(el, el.ownerDocument.createDocumentFragment()));
+
 function walk(parent, ctx) {
 	for (const node of [...parent.childNodes]) {
 		if (node.nodeType === 3) continue;                 // text
@@ -288,7 +311,7 @@ function walk(parent, ctx) {
 		}
 		walk(node, ctx);
 		if (v === 'unwrap') {
-			node.replaceWith(...node.childNodes);
+			unwrap(node);
 			continue;
 		}
 		const svg = node.namespaceURI === SVG_NS;

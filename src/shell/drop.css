@@ -2,7 +2,7 @@
 
    Markup: div.dropzone[aria-hidden] (.is-on, .is-msg: a short message instead) >
              .dropzone-box > svg.dropzone-icon + p.dropzone-title + p.dropzone-sub
-   Above windows, dock and banners, below menus. */
+   Above windows, dock and banners, below menus. body.files-over: files are being dragged. */
 
 @layer shell {
 
@@ -35,6 +35,11 @@
 			border-color: transparent;
 			background: none;
 		}
+	}
+
+	/* A frame would take the drop for its own page, and the browser would open the file in a new tab */
+	body.files-over iframe {
+		pointer-events: none;
 	}
 
 	.dropzone-box {

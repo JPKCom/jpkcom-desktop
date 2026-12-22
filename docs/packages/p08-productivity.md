@@ -12,7 +12,7 @@ the original is kept; the changes are the ones the contract asks for (descriptor
 
 | File | Purpose |
 |---|---|
-| `src/apps/kit.js` | shared helpers: `sheet`/`confirm`/`alert` (re-exported from `Desk.dialog`), `hasSheet(win)`, `mod(e)`, `newId()`, `isId(v)`, `isNum(v)`, `labels()` (bind/apply texts for the language switch), `winButton(win, lb, icon, key, onClick, cls?)`, `copyWithFeedback(btn, text, { key, doneKey, ms })` (`key`/`doneKey`: `'ns.key'` or a function returning the text, like `labels().bind`) |
+| `src/apps/kit.js` | shared helpers: `sheet`/`confirm`/`alert` (re-exported from `Desk.dialog`), `confirmLoss(win)` (close although text could not be stored?), `hasSheet(win)`, `mod(e)`, `newId()`, `isId(v)`, `isNum(v)`, `isTime(v)` (a time stamp a `Date` can hold), `labels()` (bind/apply texts for the language switch), `winButton(win, lb, icon, key, onClick, cls?)`, `copyWithFeedback(btn, text, { key, doneKey, ms })` (`key`/`doneKey`: `'ns.key'` or a function returning the text, like `labels().bind`) |
 | `src/apps/editor/index.js` · `window.js` · `model.js` · `editor.css` | Editor (descriptor: draft storage, drop handler, config section · the window, loaded when it first opens (app field `load`) · pure helpers: draft validation and merging, file encodings, find, counting · `@layer apps` + `@layer compact`, a `windowStyles` sheet) |
 | `src/apps/notes/index.js` · `model.js` · `notes.css` | Notes |
 | `src/apps/todo/index.js` · `window.js` · `model.js` · `todo.css` | Tasks (descriptor: storage, reset group, trash type · the window, loaded when it first opens (app field `load`) · pure list helpers · a `windowStyles` sheet) |
@@ -42,7 +42,9 @@ A site changes them with override records (`{ id: 'notes', dock: true }` in `sit
 
 Every value is validated on load and for backups (`model.js`/`history.js`): ids `[a-z0-9-]{1,40}`
 (unsafe ids from old data get a new one in the editor and are dropped in notes/tasks), duplicate ids
-dropped, types checked, the editor cursor clamped, history expressions limited to `[-+*/0-9.e ]`.
+dropped, types checked, the editor cursor clamped, history expressions limited to `[-+*/0-9.e ]` (of any
+length: every calculation the window produces is kept). A note whose `created` or `modified` lies outside what
+a `Date` can hold (±8.64e15 ms) stays and takes its other time, or 0.
 
 ### The editor's draft
 
@@ -74,6 +76,14 @@ older versions ignore them.
 - **Nothing stored, unsaved changes**: closing the window asks (`beforeClose`), and so does leaving the
   page (`beforeunload`, registered only while text would be lost).
 - Beyond `maxTabs` a stored draft keeps only unsaved documents.
+
+### Find and replace
+
+`Replace` and `Replace all` work at the place of a match with the whole text in view (`replaceMatch()`,
+`replaceMatches()` in `model.js`), so lookaheads, lookbehinds and `` $` ``/`$'` mean the same in both. In a
+regular expression the replacement may use what `String.replace()` knows: `$$`, `$&`, `` $` ``, `$'`, `$1`…`$99`,
+`$<name>`; otherwise it is literal. Empty matches (`a*` between other letters) are neither shown nor replaced. The
+search lists at most `MAX_MATCHES` (10,000) matches; "Replace all" replaces and counts every one.
 
 ### Files in the editor
 
@@ -114,7 +124,7 @@ alert sheet.
   reads the new draft; the descriptor listens to `storage:restore` for the revisions.
 - `pagehide` and a hidden tab: Notes and Tasks write a pending save at once (Tasks: an open edit
   included); without one nothing is written.
-- The WM hooks: `mount`, `focus`, `relabel`, `menu` (editor, notes), `beforeClose` (editor), `unmount`.
+- The WM hooks: `mount`, `focus`, `relabel`, `menu` (editor, notes), `beforeClose` (editor, notes, tasks), `unmount`.
 
 ## Several browser tabs
 
@@ -132,6 +142,11 @@ last read or wrote, so an edit differs from an older state and a deletion from a
   that shows it.
 
 ## Full storage
+
+Notes and Tasks say "Not saved — storage is full" while the last write failed. Closing the window then tries
+once more; if typed text (Tasks: a tick as well) is still not stored (`unstored()` in `model.js`), it asks
+(`kit.askLoss`, Cancel focused), and so does leaving the page (`beforeunload`, registered only while something
+would be lost). A deletion, an emptied note, another selection or filter that could not be stored does not ask.
 
 `Desk.toTrash()` answers `false` when the trash cannot store an item: the note or task stays, and a
 question (`kit.trashFull`, Cancel focused) offers to delete it permanently. "Remove completed" moves what
@@ -171,7 +186,9 @@ apps fall back to the defaults in `editor/model.js` (`DEFAULTS`) and `calc/histo
   With a pointer (mouse, touch, pen) the grip moves a task; the list captures the pointer.
 - **Calculator**: digits (ASCII and the language's own digits), `+ - * /` (also `x` and `:`), Enter or `=`, `,` and `.` for the decimal
   separator, `%`, Backspace, Esc/Del/C clear, F9 change sign; Ctrl/⌘+C without a selection copies the
-  result; Esc closes the history. Enter and Space on a focused control (keypad keys, the title-bar
+  result; Esc closes the history. After a finished value — a result, a percentage, a value picked from the
+  history — a digit or the separator starts a new number and Backspace does nothing; operators, `%` and the sign go on
+  with it. Enter and Space on a focused control (keypad keys, the title-bar
   buttons Close, Copy, History …) activate that control; only other keys reach the calculator.
   Whole numbers are exact up to `Number.MAX_SAFE_INTEGER` (from 1e15 on only when every number of the
   calculation, the steps between included, is a whole one a double holds exactly — else the exponent form);
@@ -181,7 +198,7 @@ apps fall back to the defaults in `editor/model.js` (`DEFAULTS`) and `calc/histo
 
 ## i18n
 
-Namespaces `editor`, `notes`, `todo`, `calc`, `kit` (shared: `kit.moveToTrash`, `kit.notSaved`, `kit.trashFull`, `kit.trashFullText`, `kit.deleteForGood`), plus
+Namespaces `editor`, `notes`, `todo`, `calc`, `kit` (shared: `kit.moveToTrash`, `kit.notSaved`, `kit.trashFull`, `kit.trashFullText`, `kit.deleteForGood`, `kit.askLoss`, `kit.askLossText`, `kit.closeAnyway`), plus
 `core.cancel`, `core.characters`, `core.storageFull`, `core.copied`. Counts use plural objects
 (`editor.lines`, `editor.words`, `editor.replaced`, `editor.tooManyTabs`, `editor.askClose`,
 `todo.tasks`, `todo.statusOpen`, `todo.statusDone`), sentences named placeholders (`{name}`, `{line}`,
@@ -216,7 +233,8 @@ labels and every digit of the display, fraction included — e.g. Arabic-Indic d
 - **Forced colours**: pressed toggles (`.ed-toggle`, `.ed-wsbtn`, `.ed-wrapbtn`) use `Highlight` /
   `HighlightText`; compact mode enlarges the tab close button (36 px), "+" (40 px) and the status toggles
   (≥ 36 × 32 px).
-- **Calculator engine** is a pure module with a state object (`createCalc()`); behaviour unchanged.
+- **Calculator engine** is a pure module with a state object (`createCalc()`). A finished value is never typed
+  on, and a percentage of a value that is none (`1 ÷ 0 + 5 %`) is an error.
   `calc.historySize` makes the 50 configurable. The copy button uses `Desk.dom.copyText` (with a
   fallback and an announcement) through `kit.copyWithFeedback`.
 - **After "Clear history"** the focus moves to the history heading (the focused button became disabled).

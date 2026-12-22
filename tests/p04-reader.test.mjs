@@ -7,6 +7,7 @@ import {
 	createLru, createHistory, pushEntry, moveEntry, canBack, canForward, cleanLang, demotedLevel, readText, openDetails, DEFAULT_RULE, DEFAULT_SEPARATOR, DEFAULT_SCOPE
 } from '../src/modules/reader/util.js';
 import kind from '../src/modules/reader/kind.js';
+import { i18n } from '../src/core/i18n.js';
 import { mapClasses, prefixIdrefs, rewriteUrlRefs, rewriteUrl, rewriteSrcset } from '../src/modules/reader/sanitize.js';
 import {
 	parseColor, formatColor, blend, contrast, parseStyle, guardPair, tintPair, MIN_CONTRAST, CODE_SURFACE
@@ -195,6 +196,17 @@ test('sanitiser: url() references — spaces, quotes, fallbacks, and what is ref
 	for (const bad of ['url(#a', "url('#a)", 'url(#)', 'url()', 'url(#a) url(//evil.example/x.svg#a)', 'url(#a) url(', 'url(url(#a))', `url(#${'a'.repeat(2000)})`]) {
 		assert.equal(rewriteUrlRefs(bad, 'r1-'), null, bad.slice(0, 60));
 	}
+	/* Presentation attributes are CSS: whatever could name another file under another spelling goes */
+	for (const bad of ['\\75rl(/a.svg#m)', 'u\\72l(#a)', 'image-set("/a.png" 1x)', "image-set('/a.png' 1x)", '-webkit-image-set(url(#a) 1x)', 'src("/a.svg")', 'image(/a.png)',
+		'cross-fade(url(#a), red)', 'ur/**/l(/a.svg#m)', 'url/**/(/a.svg#m)', 'var(--x, image-set("/a.png" 1x))', '"/a.png"', '(#a)',
+		'color-mix(in srgb, url(/a.svg#m), blue)', 'light-dark(image(/a.png), red)']) {
+		assert.equal(rewriteUrlRefs(bad, 'r1-'), null, bad);
+	}
+	for (const good of ['none', 'red', 'currentColor', 'context-stroke', 'rgb(1, 2, 3)', 'RGBA(1 2 3 / 50%)', 'hsl(120deg 50% 50%)', 'oklch(0.7 0.1 200)', 'var(--c, #f00)', 'circle(50%)', 'polygon(0 0, 100% 0, 50% 100%)',
+		'color-mix(in srgb, red, blue)', 'light-dark(red, #00f)', 'inset(calc(50% - 4px))', 'circle(min(40%, 9px) at max(1px, 2%) clamp(1px, 5%, 9px))']) {
+		assert.equal(rewriteUrlRefs(good, 'r1-'), good, good);
+	}
+	assert.equal(rewriteUrlRefs('url("#a") rgb(1, 2, 3)', 'r1-'), 'url(#r1-a) rgb(1, 2, 3)');
 	const path = `M0 0${' l1 1'.repeat(20000)}`;
 	assert.equal(rewriteUrlRefs(path, 'r1-'), path, 'no url(): any length');
 });
@@ -207,7 +219,7 @@ test('sanitiser: hostile attribute values take no noticeable time', () => {
 		const ms = performance.now() - from;
 		assert.ok(ms < 500, `${name}: ${Math.round(ms)} ms`);
 	};
-	const refs = n => [`url(${' '.repeat(n)}`, 'url('.repeat(n / 4), `url${' '.repeat(n)}`, `url('${' '.repeat(n)}`, `url(#a${' '.repeat(n)}`, 'url(#'.repeat(n / 5), `url(''${' '.repeat(n)}`];
+	const refs = n => [`url(${' '.repeat(n)}`, 'url('.repeat(n / 4), `url${' '.repeat(n)}`, `url('${' '.repeat(n)}`, `url(#a${' '.repeat(n)}`, 'url(#'.repeat(n / 5), `url(''${' '.repeat(n)}`, 'a'.repeat(n - 1) + '(', 'rgb('.repeat(n / 4)];
 	/* below the length limit many times over, then far beyond it */
 	for (const [i, v] of refs(2000).entries()) fast(`url() 2000, ${i}`, () => rewriteUrlRefs(v, 'r1-'));
 	for (const [i, v] of refs(980).entries()) fast(`url() 980, ${i}`, () => { for (let k = 0; k < 200; k++) rewriteUrlRefs(v, 'r1-'); });
@@ -249,6 +261,42 @@ test('window: a link that opens a restored window wins over the restored page', 
 		assert.deepEqual(await open('/zz/a.html'), { asked: '/zz/a.html', at: a, list: [['/zz/a.html', 640]], idx: 0 }, 'a reload: the same page keeps its position');
 		assert.deepEqual(await open('/zz/a.html#two'), { asked: '/zz/a.html', at: a, list: [['/zz/a.html', 0]], idx: 0 }, 'the same page with an anchor goes to the anchor');
 	} finally {
+		Object.assign(globalThis, keep);
+	}
+});
+
+/* The same stand-in: the language changes while the first page is still on its way */
+test('window: a language switch while a page loads keeps the page asked for', async () => {
+	const node = () => ({
+		classList: { contains: () => false, add() {}, remove() {} }, addEventListener() {}, setAttribute() {}, append() {}, insertBefore() {}, scrollTop: 0
+	});
+	const keep = { document: globalThis.document, location: globalThis.location, fetch: globalThis.fetch };
+	const lang = i18n.lang();
+	const asked = [];
+	globalThis.document = { createElement: node, createElementNS: node };
+	globalThis.location = new URL(ROOT);
+	globalThis.fetch = u => {
+		asked.push(new URL(u.url ?? u).pathname);
+		return new Promise(() => {});
+	};
+	const open = async url => {
+		asked.length = 0;
+		i18n.init('en');
+		const win = { app: { id: 'docs', kind: 'page', url: { en: `${ORIGIN}/en/start.html`, de: `${ORIGIN}/de/start.html` } }, state: {}, titleEl: { id: 't' }, button: node, addActions() {}, setTitle() {}, el: node() };
+		kind.mount(win, node(), node(), url ? { url: ORIGIN + url } : {});
+		await new Promise(done => setTimeout(done, 5));
+		i18n.init('de');
+		kind.relabel(win);
+		await new Promise(done => setTimeout(done, 5));
+		const at = kind.locationOf(win);
+		kind.unmount(win);
+		return { asked: asked.join(), at: new URL(at).pathname };
+	};
+	try {
+		assert.deepEqual(await open('/en/deep.html'), { asked: '/en/deep.html', at: '/en/deep.html' }, 'a page of its own: it arrives, then its alternate counts');
+		assert.deepEqual(await open(null), { asked: '/en/start.html,/de/start.html', at: '/de/start.html' }, 'the start page: the one of the new language');
+	} finally {
+		i18n.init(lang);
 		Object.assign(globalThis, keep);
 	}
 });

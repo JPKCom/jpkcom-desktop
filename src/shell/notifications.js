@@ -11,19 +11,24 @@
    check is the notify module's. A language switch clears the banners: they
    were written in the old language.
 
-   Banners never cover the desktop icons: on wide screens they sit next to the
-   first icon column (notifications.css); on phones the icon grid moves below
-   them while any is shown — body.has-notifs and --notifs-h (the stack's
-   height) follow the stack. */
+   Banners cover neither the desktop icons nor the title bar of a window with
+   its controls (fit()): on wide screens they sit next to the icon columns
+   (--icons-w, measured), on phones the icon grid moves below them while any is
+   shown (body.has-notifs, --notifs-h: the stack's height). Where a title bar
+   lies in their place they move below it (--notifs-top) — on a phone that is
+   every open window — and up again when it goes; not while the pointer or the
+   focus is on them. */
 
 import { config } from '../core/config.js';
 import { on } from '../core/bus.js';
-import { reduceMotion, later } from '../core/env.js';
+import { isCompact, reduceMotion, later } from '../core/env.js';
 import { t, i18n } from '../core/i18n.js';
 import { h } from '../core/dom.js';
 import { icon, tile } from '../core/icons.js';
 import { registry } from '../core/registry.js';
 import { launch, openUrl } from '../core/router.js';
+import { get as service } from '../core/services.js';
+import { covered } from './desktop-icons.js';
 
 let box = null;
 
@@ -45,12 +50,75 @@ export function when(ms, now = new Date()) {
 
 export const stamp = ms => h('time', { datetime: new Date(ms).toISOString(), text: when(ms) });
 
-/* The stack's height for the icon grid on phones (desktop-icons.css): 0 → no class, no property */
+const GAP = 8;         // between a title bar and the banner below it …
+const GAP_TOUCH = 20;  // … on phones, where the close button's hit area reaches 19px above the banner
+const MIN_WIDTH = 240; // a banner keeps this width, however many icon columns there are
+
+/**
+ * The top edge at which a box { x, y, w, h } is clear of the bars [{ x, y, w, h }]: its own, else right
+ * below the bars in its way — null when it would end below limit. Pure (exported for tests).
+ */
+export function clearTop(box, bars, { gap = GAP, limit = Infinity } = {}) {
+	let { y } = box;
+	for (const b of [...bars].sort((p, q) => p.y - q.y)) {
+		if (b.x < box.x + box.w && b.x + b.w > box.x && b.y < y + box.h && b.y + b.h > y) y = b.y + b.h + gap;
+	}
+	return y + box.h > limit ? null : y;
+}
+
+/* The title bars one can see, as page rectangles, the active window's last. rectOf() is where a window
+   is going, so an animation under way does not matter */
+function titleBars() {
+	const wm = service('wm');
+	const stack = (wm?.stack?.() ?? []).filter(w => !w.min);
+	if (!stack.length) return [];
+	const ws = wm.workspace.getBoundingClientRect();
+	const rects = stack.map(w => wm.rectOf(w));
+	return stack.map((w, i) => ({ x: rects[i].x, y: rects[i].y, w: rects[i].w, h: w.el.querySelector('.win-bar')?.offsetHeight ?? 0 }))
+		.filter((bar, i) => !covered(bar, rects.slice(i + 1)))
+		.map(bar => ({ ...bar, x: bar.x + ws.left, y: bar.y + ws.top }));
+}
+
+/* The width of the icon columns, from the end edge of their list */
+function iconsWidth() {
+	const list = document.getElementById('desktop-icons');
+	const items = [...(list?.children ?? [])].map(li => li.getBoundingClientRect()).filter(r => r.width);
+	if (!items.length || isCompact()) return 0;
+	const edge = list.getBoundingClientRect();
+	return Math.ceil(document.documentElement.dir === 'rtl'
+		? Math.max(...items.map(r => r.right)) - edge.left
+		: edge.right - Math.min(...items.map(r => r.left)));
+}
+
+/* Finds the stack its place. On phones the icon grid needs its height (desktop-icons.css): 0 → no class, no property */
 function fit() {
 	const height = box?.isConnected && box.children.length ? Math.ceil(box.getBoundingClientRect().height) : 0;
 	document.body.classList.toggle('has-notifs', height > 0);
 	if (height > 0) document.body.style.setProperty('--notifs-h', `${height}px`);
 	else document.body.style.removeProperty('--notifs-h');
+	if (!height || box.matches(':hover, :focus-within')) return;
+
+	const icons = iconsWidth();
+	if (icons) box.style.setProperty('--icons-w', `${Math.min(icons, Math.max(96, innerWidth - MIN_WIDTH - 38))}px`);
+	else box.style.removeProperty('--icons-w');
+	box.style.removeProperty('--notifs-top');
+	const own = box.getBoundingClientRect();
+	const place = { x: own.x, y: own.y, w: own.width, h: own.height };
+	const bars = titleBars();
+	/* Still in the upper part of the screen, where one looks for it; with too many windows in the way
+	   at least the active one's bar stays free */
+	const gap = isCompact() ? GAP_TOUCH : GAP;
+	const top = clearTop(place, bars, { gap, limit: innerHeight * 0.75 }) ?? clearTop(place, bars.slice(-1), { gap, limit: innerHeight }) ?? own.y;
+	if (top !== own.y) box.style.setProperty('--notifs-top', `${Math.round(top)}px`);
+}
+
+let fitFrame = 0;
+
+/* Once per frame, after windows came, went or changed their place, or the icons did */
+function refit() {
+	if (!box?.children.length) return;
+	cancelAnimationFrame(fitFrame);
+	fitFrame = requestAnimationFrame(fit);
 }
 
 function container() {
@@ -128,9 +196,12 @@ export function show(opts = {}) {
 		if (timeout > 0) el.hideTimer = setTimeout(() => { if (!el.matches(':hover, :focus-within')) dismiss(el); else arm(); }, timeout);
 	};
 	el.addEventListener('pointerenter', () => clearTimeout(el.hideTimer));
-	el.addEventListener('pointerleave', arm);
+	el.addEventListener('pointerleave', () => {
+		arm();
+		refit();
+	});
 	el.addEventListener('focusin', () => clearTimeout(el.hideTimer));
-	el.addEventListener('focusout', e => { if (!el.contains(e.relatedTarget)) arm(); });
+	el.addEventListener('focusout', e => { if (!el.contains(e.relatedTarget)) { arm(); refit(); } });
 
 	const list = container();
 	list.append(el);
@@ -150,6 +221,8 @@ export function clear() {
 }
 
 export function initNotifications() {
+	for (const name of ['window:open', 'window:close', 'window:focus', 'window:minimize', 'window:change', 'env:compact', 'apps:change', 'store:change']) on(name, refit);
+	addEventListener('resize', refit);
 	on('lang:change', () => {
 		clear();
 		box?.setAttribute('aria-label', t('shell.notifications'));

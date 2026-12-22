@@ -107,6 +107,7 @@ function mount(win, body) {
 		if (!items.length) grid.append(h('li', { class: 'catalog-empty', text: t('core.noResults') }));
 	}
 
+	/* list: the sections when the caller has them; sorting them again is the slow part, and only the count needs them */
 	function renderStatus(list) {
 		const app = state.selected && Desk.apps.get(state.selected);
 		if (app) {
@@ -144,7 +145,7 @@ function mount(win, body) {
 	function select(id) {
 		state.selected = id;
 		for (const b of grid.querySelectorAll('.catalog-item')) b.classList.toggle('is-selected', b.dataset.app === id);
-		renderStatus(sections());
+		renderStatus();
 	}
 
 	function focusItem(btn) {
@@ -237,6 +238,7 @@ function mount(win, body) {
 		render, select, launch,
 		get selected() { return state.selected; },
 		get section() { return state.section; },
+		get privateSection() { return collection()?.groups.find(g => g.id === state.section)?.private === true; },
 		setSection(id) {
 			if (!sections().some(s => s.id === id)) return false;
 			state.section = id;
@@ -260,9 +262,10 @@ export default {
 		win.state.catalog?.render();
 	},
 	unmount: win => win.state.catalog?.close(),
+	/* A private group (an unlocked vault's) leaves no trace in the stored session */
 	serialize(win) {
 		const c = win.state.catalog;
-		return c && c.section !== 'all' ? { section: c.section } : null;
+		return c && c.section !== 'all' && !c.privateSection ? { section: c.section } : null;
 	},
 	restore(win, state) {
 		const id = Desk.V.id(state?.section);

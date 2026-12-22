@@ -27,12 +27,16 @@ Notify (5301–5471) and Weather (5473–5798), settings rows 3760 and 3794–38
   month title (no live region — `render()` rebuilds the popover; a month change by the user, buttons,
   PageUp/PageDown or Today, is announced through `Desk.announce()`), previous / Today (disabled on the current month) / next, a table of **always
   six rows** (`aria-labelledby` the title) with an ISO week column (`th scope=row`, label "Calendar week N"),
-  weekday heads as `abbr` (short name, long name as title; a trailing abbreviation dot is dropped), weekend
+  weekday heads as `abbr` (short name, long name as title; a trailing abbreviation dot is dropped; the whole
+  row takes the narrow names when a short one has more than four letters, as in Arabic, Persian or Thai), weekend
   columns, other-month days dimmed, today `aria-current=date`, holidays ringed with their names as tooltip and
   in a visually hidden mark ("today, public holiday: …"); then the contributed sections.
 - First weekday: `config.calendar.firstDay` (1–7, 1 = Monday) or `'auto'` = `i18n.weekInfo().firstDay` of the
   language; weekend days from `weekInfo().weekend`; week numbers are ISO 8601 (the week of the row's Monday),
   hidden with `config.calendar.weekNumbers: false`.
+- Day and week numbers in the language's digits (`fmtNumber`). The grid is Gregorian: where the language's own
+  calendar has other months (Persian, Islamic), the title, today's date and the sections' dates are Gregorian
+  too (`gridCalendar()`); one that only counts the years differently (Thai) stays.
 - Keys: Esc closes and returns the focus to the opener; PageUp/PageDown page through the months. A redraw
   (language switch, fresh weather, a new feed) keeps the focus on the control with the same `data-key`; a control
   that is disabled at that moment (refresh while loading) gets it back on the next redraw.
@@ -47,7 +51,8 @@ Notify (5301–5471) and Weather (5473–5798), settings rows 3760 and 3794–38
 ```js
 calendar: [{ id: 'weather', order: 10, render(ctx) { return node | null; } }]
 // ctx: { view: { y, m },  // the month shown (m 0-based)
-//        today: Date, close(returnFocus), redraw() }
+//        today: Date, close(returnFocus), redraw(),
+//        fmtDate(date, opts) }  // i18n.fmtDate() in the grid's calendar, for dates of the month shown
 ```
 
 Sections are read on every render (withdrawn modules drop out), sorted by `order`; the returned element gets
@@ -63,7 +68,7 @@ Sections reuse `.cal-head`, `.cal-btn`, `.cal-sub` from `calendar.css`.
   `REGION_FILES`, loaded on demand with a computed `import()`, and in the descriptor's `precache: [...]` so the
   service worker keeps them offline — ARCHITECTURE §8; `tests/p06-holidays.test.mjs` keeps both lists equal to
   the folder; a new region file goes into both); `de-by` (Bavaria, with the Augsburg Peace Festival note "Augsburg only" and
-  the Catholic-municipalities note on Assumption Day) ships as the example. A site region: a site module calls
+  the Catholic-municipalities note on Assumption Day, and Reformation Day in 2017 only) ships as the example. A site region: a site module calls
   `desk.holidays.addRegion({ id, name, fixed, easter, weekday })` (list it after `holidays`); an unknown region
   is reported once at `'modules:ready'`.
 - Names: i18n keys `holidays.<key>` (or the rule's own `name` text), notes `holidays.note-<note>`, region names
@@ -122,10 +127,14 @@ Sections reuse `.cal-head`, `.cal-btn`, `.cal-sub` from `calendar.css`.
   (`config.site.hosts` count as this origin), optionally below `config.notify.pathPrefix` (relative to the root);
   newest first, at most 50, duplicates dropped.
 - 1.8 s after `'desk:ready'`: first visit → the latest item; later → every item newer than the last one announced
-  (stored per feed language). Banners through `Desk.notifyBanner({ title, body, app, url, meta, date, timeout, run })`
+  (stored per feed language), and one with that very date that was not among the announced ones (a feed
+  without times gives all articles of a day the same date). Banners through `Desk.notifyBanner({ title, body, app, url, meta, date, timeout, run })`
   (shell `notifications`), 300 ms apart; more than `maxBanners` → `maxBanners − 1` banners + "And N more new
   articles". Items open in `config.notify.app` (`launch(app, { url })`) when that app can open now, else through
   the router. `'notify:new'` `{ items }` is emitted for unannounced items.
+- The feed is read once per page and language, without polling. When it could not be read, the browser's
+  `online` event asks for it once more. `check()` always asks the server (`cache: 'no-cache'`; a request under
+  way is shared, a failed one keeps the list), so a site script can look for new articles whenever it wants.
 - **Which app a banner shows** (`appFor()` + `routedAppOf()` in `core.js`): the app its article opens in —
   `config.notify.app` when it can open now, else the app the router sends the URL to, step by step as
   `router.openUrl()` does (`route()` → a routed app that can open; a page → `pageApp()`, the page app with the
@@ -148,7 +157,7 @@ Sections reuse `.cal-head`, `.cal-btn`, `.cal-sub` from `calendar.css`.
   readers, relative dates (Today / Yesterday / date).
 - Settings → General (order 30, between "reopen windows" and "seconds" as in the original): the switch
   "Notifications for new articles" (`data-key=notify`), shown only when feeds are configured.
-- Service `notify`: `check(banners = true)`, `clear()`, `enabled()`, `setEnabled(on)`, `items()`.
+- Service `notify`: `check(banners = true)` (asks the server), `clear()`, `enabled()`, `setEnabled(on)`, `items()`.
 
 ## Storage keys
 
@@ -157,7 +166,7 @@ Sections reuse `.cal-head`, `.cal-btn`, `.cal-sub` from `calendar.css`.
 | `weather` | weather | json | yes | settings | `{ place, lat?, lon? }` (coordinates rounded to 2 decimals) |
 | `weather-data` | weather | json | no | session | last result `{ key, at, time, temp, icon, humidity, wind, hi, lo, station, hours }` |
 | `notify` | notify | text | yes | settings | `'on'` / `'off'` (banners) |
-| `feed` | notify | json | no | session | `{ <feed lang>: ms of the newest item announced }` |
+| `feed` | notify | json | no | session | `{ <feed lang>: ms of the newest item announced, paths: { <feed lang>: [paths announced with exactly that date] } }` (1.4 wrote no `paths` and ignores them) |
 | `consent-weather`, `consent-geolocation` | core consent | — | — | settings | via `Desk.consent` |
 
 Every value is validated on read (`core.js` cleaners); the stored weather place `'here'` counts only with valid

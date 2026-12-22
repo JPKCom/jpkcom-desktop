@@ -31,7 +31,7 @@ import { services, get as service } from './services.js';
 
 /** Service names with a getter on Desk (Desk.<name> → the provided object or null) */
 export const SERVICE_NAMES = Object.freeze([
-	'wm', 'snap', 'overview', 'session',
+	'wm', 'snap', 'arrange', 'overview', 'session',
 	'menus', 'menubar', 'dock', 'launcher', 'desktop', 'shortcuts', 'contextmenu', 'notifications', 'power', 'deeplinks', 'drop', 'clock', 'langmenu',
 	'settings', 'wallpaper', 'backup', 'trash', 'about', 'help', 'install',
 	'reader', 'viewer', 'catalog', 'search', 'calendar', 'holidays', 'weather', 'notify', 'vault',

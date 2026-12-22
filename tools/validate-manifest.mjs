@@ -31,6 +31,11 @@
        '@ns.key' references exist in the locale files
      - site data the manifest points at: the fortunes per language, the feeds;
        the Fortune config (online only, app texts)
+     - the configuration itself: the files of config.modules and config.apps (missing, script error,
+       another id → errors); warnings for keys nothing reads (against DEFAULTS of src/core/config.js),
+       languages without a folder in locales/, holidays.region, wallpaper.default and the picture files,
+       dock.pins, site.routes. A name that a site module mentions in its code is never reported: the
+       module may bring it at run time
 
    Usage
      node tools/validate-manifest.mjs [--manifest site/apps.js] [--config site/config.js]
@@ -41,10 +46,10 @@
      --json     machine-readable result
 
    Exit code: 0 = fine, 1 = errors (or warnings with --strict), 2 = the manifest or
-   config could not be loaded. Zero dependencies (Node ≥ 24). */
+   config could not be loaded, or an unknown option. Zero dependencies (Node ≥ 24). */
 
-import { readFileSync, existsSync, statSync } from 'node:fs';
-import { join, dirname, resolve, relative } from 'node:path';
+import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
+import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { UNSAFE_URL_CHARS, MAX_URL, safeUrl, isSafeUrl, isSafeScope } from '../src/core/url.js';
@@ -61,7 +66,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
 const ICON_ID = /^tif?-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const NS_KEY = /^@([a-z][a-z0-9-]*)\.(.+)$/;
 const IMAGE_EXT = /\.(svg|png|jpe?g|webp|avif|gif)$/i;
-const FLAGS = ['fixed', 'desktop', 'dock', 'hidden', 'nodock', 'transient', 'download', 'logo', 'allowHttp', 'linkPaths'];
+const FLAGS = ['fixed', 'desktop', 'dock', 'hidden', 'nodock', 'transient', 'private', 'download', 'logo', 'allowHttp', 'linkPaths'];
 const TOP_KEYS = new Set(['apps', 'collections', 'menus', 'files']);
 
 /* Window kinds and the module that defines them (wm: built in) */
@@ -84,6 +89,28 @@ const URL_BASE = `${URL_ORIGIN}${URL_BASE_PATH}`;
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/** The known name a misspelled one probably means (at most two letters off, one in short names), else null */
+export function nearest(word, names) {
+	const a = word.toLowerCase();
+	let best = null;
+	let least = a.length < 5 ? 2 : 3;
+	for (const name of names) {
+		const b = name.toLowerCase();
+		let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+		for (let i = 1; i <= a.length; i++) {
+			const next = [i];
+			for (let j = 1; j <= b.length; j++) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+			row = next;
+		}
+		if (row[b.length] < least) [best, least] = [name, row[b.length]];
+	}
+	return best;
+}
+const meant = (word, names) => {
+	const name = nearest(word, names);
+	return name ? `did you mean '${name}'?` : null;
+};
+
 /* ------------------------------------------------------------------ */
 /*  The check itself (pure: everything outside comes in through ctx)   */
 /* ------------------------------------------------------------------ */
@@ -102,6 +129,7 @@ const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
  *   dir(path) → true | false | null    does a local folder exist
  *   i18n(ns, key, lang) → boolean      does a locale key exist
  *   config: the effective config (references from the config into the manifest)
+ *   mentions(name) → boolean           does the code of a site module name it (an app it registers itself)
  * }
  * → { errors: [{ where, msg }], warnings: [...], stats: { apps, collections, items, menus, files } }
  */
@@ -738,6 +766,30 @@ export function validateManifest(manifest, ctx) {
 				if (replaced.has(to)) warn(where, `target '${to}' is replaced itself — replacements are not chained, '${from}' shows '${to}'`);
 			}
 		}
+		/* the vault's own entries exist only after login */
+		const sealed = ctx.modules?.has('vault') ? `${collections.find(c => isObj(c) && c.id === cfg.vault?.collection)?.prefix ?? cfg.vault?.collection}-` : null;
+		const appears = id => isApp(id) || !!(sealed && id.startsWith(sealed)) || !!ctx.mentions?.(id);
+		for (const [j, id] of (Array.isArray(cfg.dock?.pins) ? cfg.dock.pins : []).entries()) {
+			if (typeof id !== 'string' || !appears(id)) warn(`config dock.pins[${j}]`, `app ${typeof id === 'string' ? `'${id}'` : JSON.stringify(id)} does not exist`);
+		}
+		/* the rules of createRouter() in src/core/router.js */
+		for (const [j, r] of siteRoutes.entries()) {
+			const where = `config site.routes[${j}]`;
+			if (typeof r?.match !== 'string' && typeof r?.prefix !== 'string') {
+				warn(where, 'needs match or prefix — the rule is skipped');
+				continue;
+			}
+			if (typeof r.match === 'string') {
+				try {
+					new RegExp(r.match);
+				} catch (e) {
+					warn(where, `match is not a valid regular expression (${e.message.split(': ').at(-1)}) — the rule is skipped`);
+					continue;
+				}
+			}
+			if (!(r.app || r.tab || r.page)) warn(where, 'needs app, tab: true or page: true — the rule is skipped');
+			else if (typeof r.app === 'string' && !appears(r.app)) warn(where, `app '${r.app}' does not exist — the rule is passed over`);
+		}
 		const more = cfg.about?.moreInfo;
 		if (typeof more === 'string' && ID.test(more) && !/[/.]/.test(more) && !isApp(more)) warn('config about.moreInfo', `app '${more}' does not exist`);
 		if (cfg.site?.home != null) url('config site.home', cfg.site.home);
@@ -931,6 +983,57 @@ export function validateSiteData(cfg, {
 	return { errors, warnings };
 }
 
+/* Maps whose keys are names of the site's own, languages, or fields that depend on a type */
+const FREE_MAPS = new Set(['site.description', 'theme.accents', 'theme.tints', 'iconReplace', 'wallpaper.default', 'notify.feeds', 'fortune.texts']);
+
+/**
+ * Checks what the configuration says against what is there — the part a merge with the defaults hides:
+ * a misspelled key simply does nothing. site: the raw config; cfg: the effective one (buildConfig);
+ * ctx: { defaults: DEFAULTS of src/core/config.js, configKeys: sections of site modules, services: ids that
+ * loaded modules declare (consent), modules: Set of loaded ids, regions: holiday region ids that ship,
+ * hasLanguage(code), file(path), mentions(name) (the last two as in validateManifest) }.
+ */
+export function validateSiteConfig(site, cfg, {
+	defaults, configKeys = [], services = [], modules = new Set(), regions = [], hasLanguage = () => true, file = () => null, mentions = () => false
+}) {
+	const warnings = [];
+	const warn = (where, msg) => warnings.push({ where: `config ${where}`, msg });
+
+	const keys = (given, known, path, more = []) => {
+		const names = [...Object.keys(known), ...more];
+		for (const [k, v] of Object.entries(given)) {
+			const at = path ? `${path}.${k}` : k;
+			if (!names.includes(k)) {
+				if (mentions(k)) continue;
+				const hint = meant(k, names);
+				warn(at, `unknown key — nothing reads it${hint ? `; ${hint}` : ''}`);
+			} else if (isObj(v) && isObj(known[k]) && !FREE_MAPS.has(at)) keys(v, known[k], at, at === 'services' ? services : []);
+		}
+	};
+	if (isObj(site)) keys(site, defaults, '', configKeys);
+
+	for (const l of cfg.languages) {
+		if (!hasLanguage(l)) warn('languages', `'${l}': locales/${l}/_meta.js does not exist — its texts would all be English (locales/README.md says how to add a language)`);
+	}
+
+	const region = cfg.holidays?.region;
+	if (typeof region === 'string' && region) {
+		if (!modules.has('holidays')) warn('holidays.region', "is set, but modules does not list 'holidays' — no holidays are shown");
+		else if (!regions.includes(region) && !mentions(region)) warn('holidays.region', `'${region}' is no region of src/modules/holidays/regions/ (${regions.join(', ')}), and no site module adds it`);
+	}
+
+	const { default: wp, images = [], motifs = [] } = cfg.wallpaper;
+	const OLD_MOTIFS = ['monogram', 'emblem', 'blueprint'];   // accepted as author-* (src/panels/pure.js LEGACY_MOTIFS)
+	if (wp.type === 'image' && !images.some(i => i?.id === wp.id)) warn('wallpaper.default', `image '${wp.id}' is not in wallpaper.images — the built-in gradient is shown`);
+	if (wp.type === 'svg' && !motifs.includes(OLD_MOTIFS.includes(wp.id) ? `author-${wp.id}` : wp.id)) warn('wallpaper.default', `motif '${wp.id}' is not in wallpaper.motifs — the built-in gradient is shown`);
+	for (const [i, img] of images.entries()) {
+		if (typeof img?.src !== 'string' || /^[a-z][a-z0-9+.-]*:|^\//i.test(img.src)) continue;
+		const path = img.src.split(/[?#]/)[0];
+		if (file(path) === false) warn(`wallpaper.images${typeof img.id === 'string' ? ` '${img.id}'` : `[${i}]`}`, `${path} does not exist`);
+	}
+	return { warnings };
+}
+
 /* ------------------------------------------------------------------ */
 /*  Command line                                                       */
 /* ------------------------------------------------------------------ */
@@ -939,6 +1042,13 @@ const arg = (args, name, fallback) => {
 	const i = args.indexOf(`--${name}`);
 	return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : fallback;
 };
+
+const FLAG_OPTIONS = ['--strict', '--quiet', '--json'];
+
+function usage(problem) {
+	console.error(`✖ ${problem}\n  node tools/validate-manifest.mjs [--manifest <file>] [--config <file>] [--strict] [--quiet] [--json]`);
+	process.exit(2);
+}
 
 /** Runs the site config (a classic script) in a sandbox → window.DESKTOP_CONFIG */
 function loadSiteConfig(path) {
@@ -961,25 +1071,78 @@ async function quietImport(url) {
 	}
 }
 
-async function moduleApps(cfg) {
+/* The code of the site modules as one text → does it name this word? skip: the config and the manifest, which
+   may lie next to a module and name everything themselves */
+function mentionsIn(folders, skip) {
+	let code = null;
+	const read = dir => readdirSync(dir, { withFileTypes: true }).map(e => {
+		if (e.isDirectory()) return e.name === 'node_modules' || e.name.startsWith('.') ? '' : read(join(dir, e.name));
+		return /\.m?js$/.test(e.name) && !skip.includes(join(dir, e.name)) ? readFileSync(join(dir, e.name), 'utf8') : '';
+	}).join('\n');
+	return word => {
+		code ??= [...folders].map(read).join('\n');
+		return new RegExp(`(?<![\\w-])${word.replace(/[^\w-]/g, '\\$&')}(?![\\w-])`).test(code);
+	};
+}
+
+/* A file an import did not find that lies neither in the project nor in the module's own folder: an address from
+   the web root ('/desktop/src/core/dom.js') is right on the server and unknown here. A package name has no url */
+function outside(url, folder) {
+	if (typeof url !== 'string' || !url.startsWith('file:')) return false;
+	const path = fileURLToPath(url);
+	return ![ROOT, folder].some(dir => path.startsWith(join(dir, sep)));
+}
+
+/**
+ * Reads the descriptors of the core parts, config.modules and config.apps.
+ * → { apps: Map app id → module, loaded: Set of module ids, errors, configKeys, services (consent ids), mentions(word) }
+ */
+async function readModules(cfg, skip) {
 	const apps = new Map();
-	const loaded = new Set(['wm', 'shell', 'panels']);
-	const parts = [['wm', 'src/wm/index.js'], ['shell', 'src/shell/index.js'], ['panels', 'src/panels/index.js']];
-	const entry = (x, folder) => (typeof x === 'string' ? [x, `src/${folder}/${x}/index.js`] : isObj(x) && typeof x.id === 'string' ? [x.id, x.src] : null);
-	for (const x of cfg.modules ?? []) { const e = entry(x, 'modules'); if (e) parts.push(e); }
-	for (const x of cfg.apps ?? []) { const e = entry(x, 'apps'); if (e) parts.push(e); }
-	for (const [id, src] of parts) {
+	const loaded = new Set();
+	const errors = [];
+	const configKeys = [];
+	const services = [];
+	const folders = new Set();
+	const parts = ['wm', 'shell', 'panels'].map(id => ({ id, src: `src/${id}/index.js`, list: null }));
+	for (const list of ['modules', 'apps']) {
+		for (const x of cfg[list] ?? []) {
+			if (typeof x === 'string') parts.push({ id: x, src: `src/${list}/${x}/index.js`, list });
+			else if (isObj(x) && typeof x.id === 'string') parts.push({ id: x.id, src: x.src, list, own: true });
+		}
+	}
+	const inFolder = list => readdirSync(join(ROOT, 'src', list), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name);
+	for (const { id, src, list, own } of parts) {
+		const err = msg => errors.push({ where: list ? `config ${list}` : 'core part', msg: `'${id}': ${msg}` });
+		/* a path of the host or a data: address cannot be looked up here */
+		const local = !/^[a-z][a-z0-9+.-]*:|^\//i.test(src);
+		const file = join(ROOT, src.split(/[?#]/)[0]);
+		if (local && !existsSync(file)) {
+			const other = list === 'apps' ? 'modules' : 'apps';
+			const hint = own || !list ? null : inFolder(other).includes(id) ? `it is ${other === 'apps' ? 'an app' : 'a module'}: list it in ${other}` : meant(id, inFolder(list));
+			err(`${src} does not exist${hint ? ` — ${hint}` : ''}`);
+			continue;
+		}
 		loaded.add(id);
+		if (local && own) folders.add(dirname(file));
 		let ids = null;
 		try {
-			const d = (await quietImport(pathToFileURL(join(ROOT, src)).href)).default;
-			if (d && !d.stub) ids = [...(d.app ? [d.id] : []), ...(Array.isArray(d.apps) ? d.apps.map(a => a?.id).filter(Boolean) : [])];
-		} catch {
-			/* not importable in Node: the known list below */
+			const d = (await quietImport(pathToFileURL(file).href)).default;
+			if (!isObj(d)) err(`${src} has no default export (the module descriptor)`);
+			else if (d.id !== id) err(`the id in ${src} is '${d.id}' — the desktop refuses the module until both are the same`);
+			else if (!d.stub) ids = [...(d.app ? [d.id] : []), ...(Array.isArray(d.apps) ? d.apps.map(a => a?.id).filter(Boolean) : [])];
+			if (typeof d?.configKey === 'string') configKeys.push(d.configKey);
+			if (Array.isArray(d?.consent)) services.push(...d.consent.map(c => c?.id).filter(x => typeof x === 'string'));
+		} catch (e) {
+			/* code that needs a browser at import time cannot run here: the known list below. What fails in
+			   every browser as well is reported */
+			const text = e.message.replaceAll(`${ROOT}/`, '').split('\n')[0];
+			if (local && e.name === 'SyntaxError') err(`${src} has a script error, in the file or one it imports: ${text}`);
+			else if (local && e.code === 'ERR_MODULE_NOT_FOUND' && !outside(e.url, dirname(file))) err(`${src} imports a file that does not exist: ${text}`);
 		}
 		for (const a of ids ?? PART_APPS[id] ?? []) if (!apps.has(a)) apps.set(a, id);
 	}
-	return { apps, loaded };
+	return { apps, loaded, errors, configKeys, services, mentions: mentionsIn(folders, skip) };
 }
 
 function iconChecker(iconSets = { ids: new Map(), sets: [] }) {
@@ -1028,7 +1191,12 @@ function i18nChecker() {
 
 function fileChecker() {
 	return path => {
-		const abs = resolve(ROOT, decodeURIComponent(path));
+		let abs;
+		try {
+			abs = resolve(ROOT, decodeURIComponent(path));
+		} catch { /* a stray % */
+			return false;
+		}
 		if (relative(ROOT, abs).startsWith('..')) return null;
 		if (!existsSync(abs)) return false;
 		return path.endsWith('/') ? statSync(abs).isDirectory() && existsSync(join(abs, 'index.html')) : true;
@@ -1047,6 +1215,16 @@ function readJson(path) {
 
 async function main() {
 	const args = process.argv.slice(2);
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--manifest' || args[i] === '--config') {
+			const value = args[++i];
+			if (value === undefined || value.startsWith('--')) usage(`${args[i - 1]} needs a file`);
+			else if (!existsSync(resolve(ROOT, value))) usage(`${args[i - 1]}: ${value} does not exist`);
+		} else if (!FLAG_OPTIONS.includes(args[i])) {
+			const hint = meant(args[i], [...FLAG_OPTIONS, '--manifest', '--config']);
+			usage(`unknown option '${args[i]}'${hint ? ` — ${hint}` : ''}`);
+		}
+	}
 	const manifestPath = resolve(ROOT, arg(args, 'manifest', 'site/apps.js'));
 	const configPath = resolve(ROOT, arg(args, 'config', 'site/config.js'));
 	const strict = args.includes('--strict');
@@ -1062,7 +1240,7 @@ async function main() {
 		process.exit(2);
 	}
 	const configWarnings = [];
-	const { buildConfig } = await quietImport(pathToFileURL(join(ROOT, 'src/core/config.js')).href);
+	const { buildConfig, DEFAULTS } = await quietImport(pathToFileURL(join(ROOT, 'src/core/config.js')).href);
 	const cfg = buildConfig(site, msg => configWarnings.push({ where: rel(configPath), msg }));
 
 	/* site/apps.js may read the raw site config (e.g. site.home) and resolve relative
@@ -1081,12 +1259,12 @@ async function main() {
 		if (ownLocation) delete globalThis.location;
 	}
 
-	const { apps: modApps, loaded } = await moduleApps(cfg);
+	const { apps: modApps, loaded, mentions, ...parts } = await readModules(cfg, [configPath, manifestPath]);
 	const iconSets = readIconSets(ROOT, cfg);
 	const locale = i18nChecker();
 	const keys = new Map();
 	/* preload the namespaces the manifest names, so the pure check stays synchronous */
-	const nsUsed = new Set([...JSON.stringify(manifest).matchAll(/"@([a-z][a-z0-9-]*)\./g)].map(m => m[1]));
+	const nsUsed = new Set([...JSON.stringify(manifest ?? null).matchAll(/"@([a-z][a-z0-9-]*)\./g)].map(m => m[1]));
 	for (const l of cfg.languages) for (const ns of nsUsed) keys.set(`${l}/${ns}`, await locale(ns, l));
 
 	const result = validateManifest(manifest, {
@@ -1103,7 +1281,19 @@ async function main() {
 			return relative(ROOT, abs).startsWith('..') ? null : existsSync(abs) && statSync(abs).isDirectory();
 		},
 		i18n: (ns, key, l) => !!keys.get(`${l}/${ns}`) && key in keys.get(`${l}/${ns}`),
-		config: cfg
+		config: cfg,
+		mentions
+	});
+	const own = validateSiteConfig(site, cfg, {
+		defaults: DEFAULTS,
+		configKeys: parts.configKeys,
+		services: parts.services,
+		modules: loaded,
+		regions: existsSync(join(ROOT, 'src/modules/holidays/regions'))
+			? readdirSync(join(ROOT, 'src/modules/holidays/regions')).filter(n => n.endsWith('.js')).map(n => n.slice(0, -3)) : [],
+		hasLanguage: l => existsSync(join(ROOT, 'locales', l, '_meta.js')),
+		file: fileChecker(),
+		mentions
 	});
 	let cleanFortunes = null;
 	let textKeys = null;
@@ -1120,8 +1310,8 @@ async function main() {
 	});
 
 	const sets = validateIconSets(iconSets.sets);
-	const errors = [...result.errors, ...data.errors, ...sets.errors];
-	const warnings = [...configWarnings, ...result.warnings, ...data.warnings, ...sets.warnings];
+	const errors = [...parts.errors, ...result.errors, ...data.errors, ...sets.errors];
+	const warnings = [...configWarnings, ...own.warnings, ...result.warnings, ...data.warnings, ...sets.warnings];
 	const failed = errors.length > 0 || (strict && warnings.length > 0);
 
 	if (asJson) {

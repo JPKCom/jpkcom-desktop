@@ -82,7 +82,9 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   app like Hello keeps its texts offline; no request for a core `locales/<lang>/<ns>.js` that does not
   exist). Each file is fetched once with `cache: 'no-cache'`, put under its
   path (query dropped) and scanned from a clone; `Promise.allSettled` level by level, at most 24 requests
-  at a time (`CRAWL_BATCH`), 20 s per file, at most 800 files. Against this project with the shipped config: 221 files (exactly the configured modules; the
+  at a time (`CRAWL_BATCH`), 20 s per file, at most 800 files by reference (`MAX_FILES`; more are left out with a `console.warn` that
+  counts them) and every locale file on top (languages × namespaces, a finite list: no language is ever cut
+  off). Against this project with the shipped config: 221 files (exactly the configured modules; the
   disabled holidays/weather/vault are left out), 4 of them data files (the two feeds, two fortune files —
   a prepared update crawls the other 217); no misses. JavaScript is read without its comments
   (`stripComments()`: a small scanner that keeps strings, template literals with their `${…}` parts and
@@ -96,7 +98,8 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   The install first deletes `-next` of its cache name, then crawls; it writes the list of the code files
   it kept (`sw.js?files`, JSON) into the shell cache only when no file failed without a final answer
   (network, timeout, or a transient status: 5xx, `408`, `429` — `transient()`) — else it deletes an older
-  list, and the first update check crawls again (*Repair* below). An answer with `no-store`/`private` or a
+  list, writes the files that did not answer, code and data, into `sw.js?missing` (`noteCrawl()`), and an update check
+  crawls again once one of them answers (*Repair* below). An answer with `no-store`/`private` or a
   final HTTP error (`404`, `410`, `403` …) is no such failure (`precacheOne()` gives its error the status).
   *Another page* (`otherPage(url, res, text)`): a `200` that is not the file — a login or maintenance page.
   `.js`/`.mjs` without a JavaScript type and `.css` without `text/css` in any case; other files when a
@@ -108,10 +111,15 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   count as failures — so a session that ends in the middle of a crawl leaves no half update, and a server
   that answers `index.html` for everything it does not have still gets a complete copy.
   *An update that does not arrive* (`installCopy()`): with an active worker, another shell cache of this
-  folder (`older`, what activation would delete) and code files without a final answer (`result.missing`;
-  data files are not counted) the install throws; the new cache is deleted unless it existed before. The
+  folder (`older`, what activation would delete) and code files without a final answer that are in its way
+  (`inTheWay(result.unanswered, older)`; data files are not counted) the install throws; the new cache is deleted unless it existed before. The
   worker in charge keeps its complete copy; the browser runs the install again at its next look at `sw.js`.
   A first install and one into the cache name in use stay tolerant.
+  *In the way* (`inTheWay(unanswered, copies, cfg)`, for this install and for an update into `-next`): a file one of
+  the replaced copies holds, or one that is not in their `sw.js?missing` — so not a file the old copy lacks
+  for the same reason, and never a `PASSIVE` one (pictures, fonts: the old copy stays, or there is none). One
+  file that fails for good therefore never blocks updates for a visitor, unless it is code the new version
+  brings or the old copy has.
   *`site/config.js`*: `readSiteConfig()` notes an import that failed with a `NetworkError`
   (`configMissing`); the install then asks for the file itself (`confirmNoConfig()`) and throws when it is
   there, when the answer is transient or when there is none. A final error, or another page, means the site
@@ -140,7 +148,9 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   pages cache). Data files are fetched network first (offline or after `offline.timeoutMs`: the last copy),
   also with `offline.fastStart`; the update check never compares them and a prepared update never contains
   them, so changing one never offers a new version. Code is answered from the copy (fast start) and changes
-  only as a whole — **code never mixes; data is always the server's current version.** Older code may
+  only as a whole — **code never mixes in the page that starts; data is always the server's current version.**
+  (A tab open from before gets new files for windows it opens for the first time after another tab's start
+  moved an update in place, until its own reload — ARCHITECTURE §14.) Older code may
   therefore read current data for one session (until the offered reload): a data file must stay readable by
   the previous code — add fields, do not rename or remove them; an incompatible format gets a new file name.
   Icon ids named in data must already be in the deployed `src/icons/tabler.js` or site icon set. The same
@@ -202,9 +212,10 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   a request of the check's own with `cache: 'reload'` (`cacheMode()`, also in the crawl), not from the
   preload answer: that goes through the HTTP cache, and a `304` may leave the old headers on it. A difference → the install crawl into `-next` (without data files: neither roots nor URLs met on the
   way); a crawl with network failures (or a transient HTTP status: 5xx, `408`, `429`; not a final one such
-  as `404`) is dropped, else the marker (its body: the crawl's
+  as `404`) of files that are in its way (`inTheWay()`) is dropped, else `sw.js?missing` for the others and the marker (its body: the crawl's
   list of code files, `listOf(result.kept)`) is written last and every window client gets
-  `{ type: 'desk:update' }`; `applyUpdate` copies that list into the shell cache as `sw.js?files`. A new
+  `{ type: 'desk:update' }`; `applyUpdate` copies that list into the shell cache as `sw.js?files` — or, with files missing,
+  `sw.js?missing` in its place. A new
   worker generation that deleted older shell caches on activation posts the same message, and so does
   a new worker with the **same** cache name whose install changed a copy of code the pages run
   (`installCopy()`: with an active worker on the registration, `precache(…, { compare: true })`
@@ -213,10 +224,12 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   activation deletes and announces it; 1.3.0 announced only when the old worker's check happened to
   prepare `-next` first). `applyUpdate()` moves nothing while a check runs or while a newer worker
   supersedes this one (`superseded()`), and the install has deleted the old `-next` anyway. **Repair**: no change found, no prepared update, but the copy
-  is incomplete (`incomplete()`: a file listed in `sw.js?files` is missing, or the list is) → the same crawl
+  is incomplete (`incomplete()`: a file listed in `sw.js?files` is missing, or the list is) — and not all of
+  the files in `sw.js?missing` still fail (`stillMissing()`: one request each, not the whole crawl) → the same crawl
   into `-next`, with the data files this time (`data: !changed`); when no crawled file differs from a copy
   of code in the shell (`differs()`, data and runtime copies do not count), `fillIn()` adds the files the
-  shell lacks (or holds only as runtime copies; a data file only when missing), renews the list and
+  shell lacks (or holds only as runtime copies; a data file only when missing), renews the list — or, when
+  files did not answer, `sw.js?missing` with just these, so they alone are asked for next time — and
   deletes `-next` — no message; else the data files leave `-next` and it goes on as an update. When
   another service worker of the origin deletes every cache it does not know, the starts refill only what
   the pages ask for (windows not opened since stay unavailable offline); the next check now restores the
@@ -232,7 +245,7 @@ to an exact entry or starting with a prefix entry. Deleting a legacy cache does 
   neither re-crawls the desktop nor shows the update banner (a manual under `site/content/` is a data file
   and network first anyway). A marked key that a later crawl (`-next`) contains is overwritten by the
   crawled copy in `applyUpdate`.
-- **Strategy** (`fastStart: false`; data files and Reader pages always): network first with `offline.timeoutMs`; the network answer is stored inside `waitUntil`
+- **Strategy** (`fastStart: false`; data files and Reader pages always): network first with `offline.timeoutMs`; a Cache Storage that fails counts as "no copy" (`copyOf()`), so the network answers; the network answer is stored inside `waitUntil`
   (only `200`, `type: 'basic'`, and never an answer with `Cache-Control: no-store` or `private` — at a root
   install other scripts of the site may fetch personal HTML fragments; the precache skips such files too;
   redirected responses are re-wrapped so they may answer a navigation); after

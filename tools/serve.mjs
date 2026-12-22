@@ -146,8 +146,11 @@ const HEADERS = {
 	'Cache-Control': 'no-cache'
 };
 
-/* Dotfiles anywhere; development folders at the top level */
-const BLOCKED = /(^|\/)\.|^(node_modules|tools|tests)(\/|$)/;
+/* Dotfiles anywhere; development folders at the top level (in any case: some file systems ignore it) */
+const BLOCKED = /(^|\/)\.|^(node_modules|tools|tests)(\/|$)/i;
+/* Doubled slashes and backslashes (written %2F, %5C): no file of the site has them in its address, they would
+   move a folder past BLOCKED, and a redirect to '//docs/' would lead to a host of that name */
+const ODD = /\/\/|\\/;
 
 function send(res, status, body, extra = {}) {
 	res.writeHead(status, { ...HEADERS, 'Content-Type': 'text/plain; charset=utf-8', ...extra });
@@ -171,7 +174,7 @@ async function handle(req, res) {
 		res.end();
 		return;
 	}
-	if (!pathname.startsWith(BASE) || pathname.includes('\0')) {
+	if (!pathname.startsWith(BASE) || pathname.includes('\0') || ODD.test(pathname)) {
 		send(res, 404, 'Not Found\n');
 		return;
 	}

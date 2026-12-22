@@ -306,6 +306,51 @@ test('config: boot.enabled and boot.ms are checked (the boot cover waits for boo
 	assert.deepEqual({ ...buildConfig({ boot: { enabled: false, ms: 0 } }, m => assert.fail(m)).boot }, { enabled: false, ms: 0 });
 });
 
+test('config: values the windows, the Dock and the desktop rely on are checked — a wrong type gives a warning and the default', () => {
+	const wrong = {
+		wm: { gap: '10px', cascade: '26px', snap: 'no', doubleTapMs: null, iframe: { allow: true, sandbox: ['allow-scripts'] } },
+		dock: { magnify: 'yes', pins: 'notes', max: 0 },
+		desktop: { icons: 'false' },
+		power: { shutdownUrl: false },
+		pwa: { enabled: 'no' },
+		offline: { maxPages: '80', timeoutMs: 100, fastStart: 'off' }
+	};
+	const warnings = [];
+	const c = buildConfig(wrong, m => warnings.push(m));
+	const plain = buildConfig(undefined);
+	for (const key of Object.keys(wrong)) assert.deepEqual(c[key], plain[key], key);
+	for (const path of ['wm.gap', 'wm.cascade', 'wm.snap', 'wm.doubleTapMs', 'wm.iframe.allow', 'wm.iframe.sandbox', 'dock.magnify', 'dock.pins', 'dock.max',
+		'desktop.icons', 'power.shutdownUrl', 'pwa.enabled', 'offline.maxPages', 'offline.timeoutMs', 'offline.fastStart']) {
+		assert.equal(warnings.filter(w => w.startsWith(`config.${path} is invalid`)).length, 1, path);
+	}
+	assert.equal(warnings.length, 15, warnings.join('\n'));
+	/* every documented value passes */
+	const fine = {
+		wm: { gap: 0, cascade: 12.5, snap: false, doubleTapMs: 0, tileMenu: false, iframe: { allow: '', sandbox: 'allow-scripts' } },
+		dock: { magnify: true, pins: ['notes'], max: 5 }, desktop: { icons: false }, power: { shutdownUrl: { de: '/de/', en: '/en/' } },
+		pwa: { enabled: false }, offline: { maxPages: 0, timeoutMs: 500, fastStart: false }
+	};
+	const ok = buildConfig(fine, m => assert.fail(m));
+	assert.equal(ok.wm.gap, 0);
+	assert.equal(ok.dock.pins[0], 'notes');
+	assert.equal(ok.power.shutdownUrl.de, '/de/');
+	buildConfig({ power: { shutdownUrl: '/bye/' }, wm: { iframe: { allow: null } } }, m => assert.fail(m));
+});
+
+test('validator CLI: site/apps.js without a default export is an error with a message, no stack trace', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'no-default-'));
+	try {
+		const manifest = join(dir, 'apps.mjs');
+		writeFileSync(manifest, 'export const apps = [];\n');
+		const run = spawnSync(process.execPath, [fileURLToPath(new URL('../tools/validate-manifest.mjs', import.meta.url)), '--manifest', manifest], { encoding: 'utf8' });
+		assert.equal(run.status, 1);
+		assert.match(run.stdout, /✖ .*the default export must be an object/);
+		assert.equal(run.stderr, '');
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test('validator CLI: a section with the wrong shape in site/config.js is a warning', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'config-shape-'));
 	try {

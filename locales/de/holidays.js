@@ -18,6 +18,7 @@ export default {
 	augsburgPeace: 'Augsburger Hohes Friedensfest',
 	assumption: 'Mariä Himmelfahrt',
 	germanUnity: 'Tag der Deutschen Einheit',
+	reformationDay: 'Reformationstag',
 	allSaints: 'Allerheiligen',
 	christmas: '1. Weihnachtstag',
 	boxingDay: '2. Weihnachtstag',

@@ -3,7 +3,8 @@
 # Runs the same checks as CONTRIBUTING.md asks for before a pull request. No secrets, read-only token.
 # Supply chain: actions pinned to a commit SHA (the tag in the comment), npm ci from the lockfile with
 # install scripts off (.npmrc ignore-scripts), registry signatures and attestations verified.
-# The headless browser check (tools/browser-check.mjs) is not part of CI; run it locally.
+# Two jobs: the checks that need no browser, and the scenarios of tests/browser/ in headless Chromium
+# (tools/browser-check.mjs). npm test never starts a browser.
 
 name: CI
 
@@ -22,19 +23,25 @@ concurrency:
 
 jobs:
   check:
-    name: Tests and checks (Node 24)
+    name: Tests and checks (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The oldest version "engines" in package.json allows, and the current long-term support release.
+    # Both run to the end: a failure in only one of them says where to look.
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js ${{ matrix.node }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: npm
 
       - name: Install development tools
@@ -57,3 +64,42 @@ jobs:
 
       - name: Site manifest
         run: node tools/validate-manifest.mjs
+
+  browser:
+    name: Browser scenarios (headless Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install development tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # Install scripts are off, so the browser is a step of its own: the build that belongs to the
+      # playwright-core version in package-lock.json. The runner image has the system libraries it needs.
+      - name: Download the headless browser
+        run: npm run browsers
+
+      # One after another, all of them even when one fails. In a sub-folder: only there are pages of the website
+      # around the desktop outside its folder, and left out by smoke.mjs
+      - name: Every scenario at desktop size
+        run: |
+          failed=0
+          for scenario in tests/browser/*.mjs; do
+            echo "== $scenario"
+            node tools/browser-check.mjs --base /desktop/ --lang en-GB --scenario "$scenario" || failed=1
+          done
+          exit "$failed"
+
+      - name: Every app at phone size, in German
+        if: ${{ !cancelled() }}
+        run: node tools/browser-check.mjs --base /desktop/ --lang de-DE --mobile --scenario tests/browser/smoke.mjs

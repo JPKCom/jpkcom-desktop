@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync, statSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { validateManifest, validateSiteData, validateIconSets, setPrefixes } from '../tools/validate-manifest.mjs';
@@ -657,6 +657,126 @@ test('validator CLI: a relative site.home still builds and checks the website ap
 	}
 });
 
+/* A copy of the shipped config with changes, through the command line → { status, errors, warnings } (as 'where: msg') */
+const validateWith = (dir, change, ...args) => {
+	const conf = join(dir, 'config.js');
+	writeFileSync(conf, `${readFileSync(join(ROOT, 'site/config.js'), 'utf8')}\n(c => { ${change} })(window.DESKTOP_CONFIG);\n`);
+	const run = spawnSync(process.execPath, [join(ROOT, 'tools/validate-manifest.mjs'), '--json', '--config', conf, ...args], { cwd: ROOT, encoding: 'utf8' });
+	const out = JSON.parse(run.stdout);
+	const lines = list => list.map(x => `${x.where}: ${x.msg}`);
+	return { status: run.status, errors: lines(out.errors), warnings: lines(out.warnings) };
+};
+const inTemp = fn => {
+	const dir = mkdtempSync(join(tmpdir(), 'p11-config-'));
+	try {
+		fn(dir);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+};
+
+test('validator CLI: modules and apps of the config that are not there, or whose id does not match, are errors', () => inTemp(dir => {
+	const module = (name, text) => {
+		const file = join(dir, name);
+		writeFileSync(file, text);
+		return relative(ROOT, file);
+	};
+	let r = validateWith(dir, `c.modules.push('calender'); c.apps.push('weather', { id: 'mine', src: 'site/modules/mine/index.js' });`);
+	assert.equal(r.status, 1);
+	assert.deepEqual(r.errors, [
+		"config modules: 'calender': src/modules/calender/index.js does not exist — did you mean 'calendar'?",
+		"config apps: 'weather': src/apps/weather/index.js does not exist — it is a module: list it in modules",
+		"config apps: 'mine': site/modules/mine/index.js does not exist"
+	]);
+	assert.deepEqual(r.warnings, []);
+
+	r = validateWith(dir, `c.apps.push({ id: 'my-app', src: 'site/modules/hello/index.js' });`);
+	assert.deepEqual(r.errors, ["config apps: 'my-app': the id in site/modules/hello/index.js is 'hello' — the desktop refuses the module until both are the same"]);
+
+	const src = [module('broken.mjs', 'export default {'), module('lost.mjs', "import './gone.js';\nexport default { id: 'lost' };"),
+		module('empty.mjs', 'export const x = 1;'), module('browser.mjs', "document.body.append('x');\nexport default { id: 'browser' };")];
+	r = validateWith(dir, `c.apps.push(${src.map((p, i) => `{ id: '${['broken', 'lost', 'empty', 'browser'][i]}', src: '${p}' }`).join(', ')});`);
+	assert.equal(r.errors.length, 3, `a module that only runs in a browser is no error: ${r.errors.join(' | ')}`);
+	assert.match(r.errors[0], /^config apps: 'broken': \S+broken\.mjs has a script error/);
+	assert.match(r.errors[1], /^config apps: 'lost': \S+lost\.mjs imports a file that does not exist: .*gone\.js/);
+	assert.match(r.errors[2], /^config apps: 'empty': \S+empty\.mjs has no default export/);
+
+	/* an address from the web root cannot be looked up here; a package name works in no browser */
+	const own = [module('rooted.mjs', "import { h } from '/desktop/src/core/dom.js';\nexport default { id: 'rooted' };"), module('pack.mjs', "import 'no-such-package';\nexport default { id: 'pack' };")];
+	r = validateWith(dir, `c.apps.push({ id: 'rooted', src: '${own[0]}' });`);
+	assert.deepEqual([r.status, r.errors, r.warnings], [0, [], []]);
+	r = validateWith(dir, `c.apps.push({ id: 'pack', src: '${own[1]}' });`);
+	assert.equal(r.errors.length, 1);
+	assert.match(r.errors[0], /^config apps: 'pack': .*no-such-package/);
+}));
+
+test('validator CLI: config keys nothing reads, with the likely one — values it cannot know stay quiet', () => inTemp(dir => {
+	let r = validateWith(dir, `c.langauges = ['en']; c.theme.defualt = 'light'; c.services.wether = true; c.wm.iframe.sandbx = ''; c.moduls = []; c.whatever = 1;`);
+	assert.equal(r.status, 0, 'warnings only');
+	assert.deepEqual(r.errors, []);
+	assert.deepEqual(r.warnings, [
+		"config theme.defualt: unknown key — nothing reads it; did you mean 'default'?",
+		"config wm.iframe.sandbx: unknown key — nothing reads it; did you mean 'sandbox'?",
+		"config services.wether: unknown key — nothing reads it; did you mean 'weather'?",
+		"config langauges: unknown key — nothing reads it; did you mean 'languages'?",
+		"config moduls: unknown key — nothing reads it; did you mean 'modules'?",
+		'config whatever: unknown key — nothing reads it'
+	]);
+	/* maps with names of the site's own, language maps, values that are null by default, the section of a site module */
+	mkdirSync(join(dir, 'mine'));
+	writeFileSync(join(dir, 'mine/index.js'), "import './part.js';\nexport default { id: 'mine', configKey: 'mine', consent: [{ id: 'jokes', hosts: [], label: 'x' }] };\n");
+	writeFileSync(join(dir, 'mine/part.js'), "export const q = c => c.quotes ?? c.weather.icons;\n");
+	r = validateWith(dir, `c.theme.accents.brand = '#3571c0'; c.theme.tints.sky = ['#56adff', '#1c62d6']; c.site.description = { en: 'x', de: 'y', fr: 'z' };
+		c.terminal.doh = { url: 'https://dns.example/resolve', name: 'x' }; c.search.pagefind = { path: 'pagefind/pagefind.js', maxHits: 3 };
+		c.wallpaper.default = { type: 'color', color: '#334455' }; c.notify.label = { en: 'New', de: 'Neu' };
+		c.apps.push({ id: 'mine', src: '${relative(ROOT, join(dir, 'mine/index.js'))}' }); c.mine = { a: 1 }; c.quotes = {}; c.weather.icons = 1; c.services.jokes = true;`);
+	assert.deepEqual([r.errors, r.warnings], [[], []]);
+	/* a module next to the config: what the config itself says is no mention */
+	writeFileSync(join(dir, 'next.js'), "export default { id: 'next' };\n");
+	r = validateWith(dir, `c.apps.push({ id: 'next', src: '${relative(ROOT, join(dir, 'next.js'))}' }); c.dok = {};`);
+	assert.deepEqual(r.warnings, ["config dok: unknown key — nothing reads it; did you mean 'dock'?"]);
+}));
+
+test('validator CLI: languages, holiday region, wallpapers, Dock pins and routes that lead nowhere', () => inTemp(dir => {
+	let r = validateWith(dir, `c.languages.push('fr'); c.holidays.region = 'de-xx'; c.modules.push('holidays');
+		c.wallpaper.default = { type: 'image', id: 'nope' }; c.wallpaper.images = [{ id: 'sea', src: 'site/wallpapers/sea.webp', name: 'Sea' }];
+		c.dock.pins = ['about', 'nope'];
+		c.site.routes = [{ match: '^/demo(', app: 'about' }, { match: '^/x', app: 'demo' }, { prefix: 'downloads/' }, { app: 'about' }, 'x', { prefix: 'files/', tab: true }];`);
+	const mine = r.warnings.filter(w => !/ \[fr\]| 'fr'\)|for 'fr'|feed for fr/.test(w));
+	assert.deepEqual(mine, [
+		"config languages: 'fr': locales/fr/_meta.js does not exist — its texts would all be English (locales/README.md says how to add a language)",
+		"config holidays.region: 'de-xx' is no region of src/modules/holidays/regions/ (de-by), and no site module adds it",
+		"config wallpaper.default: image 'nope' is not in wallpaper.images — the built-in gradient is shown",
+		"config wallpaper.images 'sea': site/wallpapers/sea.webp does not exist",
+		"config dock.pins[1]: app 'nope' does not exist",
+		'config site.routes[0]: match is not a valid regular expression (Unterminated group) — the rule is skipped',
+		"config site.routes[1]: app 'demo' does not exist — the rule is passed over",
+		'config site.routes[2]: needs app, tab: true or page: true — the rule is skipped',
+		'config site.routes[3]: needs match or prefix — the rule is skipped',
+		'config site.routes[4]: needs match or prefix — the rule is skipped'
+	]);
+	r = validateWith(dir, `c.holidays.region = 'de-by'; c.wallpaper.default = { type: 'svg', id: 'wave' };`);
+	assert.deepEqual(r.warnings, [
+		"config holidays.region: is set, but modules does not list 'holidays' — no holidays are shown",
+		"config wallpaper.default: motif 'wave' is not in wallpaper.motifs — the built-in gradient is shown"
+	]);
+	r = validateWith(dir, `c.modules.push('holidays', 'vault'); c.holidays.region = 'de-by'; c.wallpaper.default = { type: 'svg', id: 'waves' };
+		c.dock.pins = ['about', 'notes', 'author-github', 'link-secret'];`);
+	assert.deepEqual([r.errors, r.warnings], [[], []], 'link-…: an entry of the vault, there after login');
+}));
+
+test('validator CLI: an unknown option or a missing --config file is refused', () => {
+	const run = (...args) => spawnSync(process.execPath, [join(ROOT, 'tools/validate-manifest.mjs'), ...args], { cwd: ROOT, encoding: 'utf8' });
+	for (const [args, msg] of [[['--srict'], /unknown option '--srict' — did you mean '--strict'\?/], [['--config=x.js'], /unknown option '--config=x\.js'/],
+		[['site/apps.js'], /unknown option 'site\/apps\.js'/], [['--config'], /--config needs a file/], [['--config', 'site/gone.js'], /site\/gone\.js does not exist/]]) {
+		const r = run(...args);
+		assert.equal(r.status, 2, args.join(' '));
+		assert.match(r.stderr, msg);
+		assert.equal(r.stdout, '');
+	}
+	assert.equal(run('--quiet', '--strict').status, 0);
+});
+
 /* ---------- The example site ---------- */
 
 test('manifest: no content or URLs of the private original', () => {
@@ -724,5 +844,16 @@ test('content pages: Reader markup, language, alternates, no inline code', () =>
 			assert.match(html, /class="template-note"/);
 			assert.match(html, /\[[^\]]+\]/, 'placeholders in square brackets');
 		}
+	}
+});
+
+test('privacy template: names every place the desktop stores something in, with the reset labels of its language', async () => {
+	for (const l of LANGS) {
+		const html = readFileSync(join(ROOT, `site/content/${l}/privacy.html`), 'utf8');
+		const { default: settings } = await import(`../locales/${l}/settings.js`);
+		const { default: vault } = await import(`../locales/${l}/vault.js`);
+		for (const store of ['session storage', 'cache storage', 'indexeddb']) assert.ok(html.toLowerCase().includes(store), `${l}: ${store}`);
+		for (const label of [settings.resetOffline, vault.resetLabel]) assert.ok(html.includes(`→ ${settings.secReset} → ${label}`), `${l}: ${label}`);
+		assert.match(html, /<p>\[[^\]]*IndexedDB[^\]]*\]<\/p>/, `${l}: the vault is an optional passage`);
 	}
 });

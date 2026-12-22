@@ -17,17 +17,30 @@ import { MAX_LINE, HISTORY_DEFAULT, isRelPath } from './config.js';
 export { MAX_LINE, HISTORY_DEFAULT, HISTORY_MAX, NAME, cleanState, isRelPath, cleanDoh, cleanConfig } from './config.js';
 export { MAN_VARS, isTextPath } from '../../core/man.js';
 
-/** Largest text cat/man print (characters) */
+/** Largest text cat/man print (characters, lines) */
 export const MAX_FETCH = 400000;
+export const MAX_LINES = 9000;
+/** Rows the output keeps; the oldest go first */
+export const MAX_ROWS = 10000;
+
+/** The start of a text, as much of it as cat/man print → { text, cut: was there more? } */
+export function cutText(full) {
+	let end = -1;
+	let lines = 0;
+	while (lines < MAX_LINES && (end = full.indexOf('\n', end + 1)) !== -1) lines++;
+	const text = full.slice(0, Math.min(MAX_FETCH, end === -1 ? full.length : end + 1));
+	return { text, cut: text.length < full.length };
+}
 
 /** Case-, accent- and ß-insensitive form for matching: 'Über' → 'uber', 'Straße' → 'strasse'
    (the rule of Search and Catalog, src/core/text.js; one argument — no locale) */
 export const fold = s => foldText(s);
 
-/** Tokens split at whitespace; "double" or 'single' quotes keep spaces */
+/** Tokens split at whitespace; "double" or 'single' quotes around a word keep spaces. A quote
+   within a word is part of it (isn't, 5") */
 export function parse(line) {
 	const out = [];
-	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+	const re = /"([^"]*)"(?!\S)|'([^']*)'(?!\S)|(\S+)/g;
 	let m;
 	while ((m = re.exec(String(line ?? '')))) out.push(m[1] ?? m[2] ?? m[3]);
 	return out;

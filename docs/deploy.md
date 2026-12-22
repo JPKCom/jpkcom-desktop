@@ -83,6 +83,23 @@ never end up in a public repository or fork. The public `.gitignore` ignores `si
 reason; in your **private** site repository delete that line (or add `!site/icon-sets/<name>.json`) if the
 set is to be tracked there.
 
+### Supported browsers
+
+| Browser | From version | Because of |
+|---|---|---|
+| Chrome, Edge and other Chromium browsers | 120 | nested CSS rules that begin with an element name |
+| Firefox | 121 | `:has()` |
+| Safari, on phones and tablets too | 17.2 | nested CSS rules that begin with an element name |
+
+These versions are **derived, not tested**: the first ones that know every CSS and JavaScript feature the
+desktop uses without a fallback, according to the browsers' published feature tables. Cascade layers,
+container queries, `color-mix()` and the features of the scripts are older. The automatic checks run in the
+current headless Chromium only.
+
+An older browser usually starts the desktop but leaves out a part of the styles. The desktop then says so
+("This browser is too old for this desktop") and lets the visitor go on; if it cannot start at all, the
+start notice names the browser as the reason.
+
 ## 3. At the web root or in a sub-folder
 
 Both work without changes to the files: every path inside the desktop is relative to the folder that
@@ -254,9 +271,11 @@ therefore visible on the next reload. With it (fast start, the default) visitors
 copy; the worker notices the update in the background and offers a reload — see
 [the service worker](#11-offline-use-and-installation-pwa) below. Images, fonts and media get
 `public, max-age=86400` (one day) — after replacing a wallpaper or icon under the same name, visitors may
-see the old one for up to a day. Feeds, fortunes and everything under `site/data/` and `site/content/` are
-data: the worker always asks your server first, so a changed feed shows at once and never counts as a new
-version.
+see the old one for up to a day. The `404` of a missing image is not kept that long (Caddy's file sends it
+with `no-cache`, Apache, nginx and Ferron without `Cache-Control`); only static-web-server's header rules
+cannot tell the two apart, so there upload a new picture before the `site/config.js` that names it. Feeds,
+fortunes and everything under `site/data/` and `site/content/` are data: the worker always asks your server
+first, so a changed feed shows at once and never counts as a new version.
 
 Do not put long `Expires`/`max-age` values on `.js`, `.css`, `.json`, `.html`, `manifest.webmanifest` or
 `sw.js`: the ES modules import each other by name, so a stale copy of one file next to fresh copies of
@@ -306,7 +325,7 @@ the exact policy, MIME types, `Cache-Control` per file type, `304` on a conditio
 | File | Server | Validated with |
 |---|---|---|
 | [`server/apache.htaccess`](server/apache.htaccess) | Apache httpd 2.4.10+ | Apache 2.4.69 (`httpd -t`; requests over HTTP and HTTPS) |
-| [`server/nginx.conf`](server/nginx.conf) | nginx 1.19+ (1.25.1+ for `http2 on`) | nginx 1.31.6 (`nginx -t`; requests) |
+| [`server/nginx.conf`](server/nginx.conf) | nginx 1.25.1+ (1.19+ with `listen … ssl http2` instead of `http2 on`) | nginx 1.31.6 (`nginx -t`; requests) |
 | [`server/Caddyfile`](server/Caddyfile) | Caddy 2.7+ | Caddy 2.11.7 (`caddy validate`, `caddy fmt`; requests) |
 | [`server/ferron.conf`](server/ferron.conf) | Ferron 3 | Ferron 3.0.0-rc.9 (`ferron validate`, `ferron doctor`; requests) |
 | [`server/ferron.kdl`](server/ferron.kdl) | Ferron 2 | Ferron 2.8.1 (requests) |
@@ -359,7 +378,8 @@ the exact policy, MIME types, `Cache-Control` per file type, `304` on a conditio
   answers (any missing file, a wrong vault password) never pass through it, so they would go out without
   the security headers. That is why `header -Server` and `header ?Cache-Control` stand on their own, and
   `handle_errors` answers errors itself (the security headers set before stay, the `Server` header goes,
-  and the answer is `text/plain` even for a missing `.json`, `.mjs` or `.webmanifest`).
+  `Cache-Control` is `no-cache` even for a missing image, and the answer is `text/plain` even for a missing
+  `.json`, `.mjs` or `.webmanifest`).
 - Caddy's own MIME table sends `.json` without a charset and does not know `.webmanifest`; the
   `@json`, `@manifest` and `@modules` lines set those types with `charset=utf-8`.
 
@@ -470,6 +490,8 @@ you rebrand or change the languages:
 | `<html lang="en" dir="ltr">` | `en`, `ltr` | `defaultLang` and its direction (runtime sets the visitor's language) |
 | `<title>`, `<h1 id="desk-title">` | `JPKCom Desktop` | `brand.name` (runtime overwrites both) |
 | `<meta name="description">` | English | no-JS and crawler text, in the default language |
+| `<meta property="og:title">`, `og:description` | as `<title>` and the description | what a messenger or social network shows for a shared link; change them together with the two lines above |
+| `og:url`, `og:image` | in a comment | need absolute addresses, so nothing is preset: the public address of the desktop, and a picture of your own (about 1200 × 630 px, PNG or JPEG), e.g. `site/preview.png`. Without a picture the preview is text only |
 | `<meta name="apple-mobile-web-app-title">` | `JPK Desktop` | keep equal to `brand.shortName` (runtime overwrites it from there) and the manifest's `short_name` |
 | `<meta name="theme-color">` | `#1c2935` | equal to `brand.themeColor` (see the manifest table) |
 | `<noscript>` | one `<p lang="en">`, one `<p lang="de">` | one `<p lang="xx">` per offered language; drop the ones you do not ship |
@@ -627,6 +649,7 @@ icons; *Application → Service workers* the worker and its scope; *Application 
 |---|---|
 | "The desktop could not start", console: "Failed to load module script … MIME type" | `.js` served as `text/plain` or `application/octet-stream`: set the MIME types of [§7](#7-mime-types) |
 | "The desktop could not start" with a reload button | a file the start needs did not load, or a script of the start failed: the console names it. Once after a deployment or on a bad connection a reload is enough; every time → the row above, or a file missing on the server ([§2](#2-what-to-upload)) |
+| "This browser is too old for this desktop" | the visitor's browser lacks CSS the desktop is written in: [§2 → Supported browsers](#supported-browsers) |
 | Blank desktop at `/desktop`, works at `/desktop/` | the server does not redirect to the trailing slash ([§3](#3-at-the-web-root-or-in-a-sub-folder)) |
 | Console: "Refused to connect to https://api…" | the service is on in `site/config.js` but its host is missing in `connect-src` ([§6](#6-online-services-opening-the-policy-step-by-step)); after a change of the policy a returning visitor gets it with the second start ([§11](#11-offline-use-and-installation-pwa)) |
 | "My location" does nothing | `Permissions-Policy` still says `geolocation=()`, or the page is not on HTTPS |

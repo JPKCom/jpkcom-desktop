@@ -8,7 +8,7 @@ import {
 	dateStamp, backupText, mergeById, DIRS, LEGACY_MOTIFS, brightest, wallpaperTone
 } from '../src/panels/pure.js';
 import {
-	copyrightYears, legacyBackup, summarize, groupState, splitAt, nameParts, rowParts, sameIds, keptPicks, resetPlan, backupRows
+	copyrightYears, legacyBackup, summarize, groupState, splitAt, nameParts, rowParts, sameIds, keptPicks, resetPlan, backupRows, windowsAfterReset, release
 } from '../src/panels/pure-window.js';
 import { BUILTIN_MOTIFS, checkMotif } from '../src/wallpapers/index.js';
 import { DEFAULTS } from '../src/core/config.js';
@@ -120,6 +120,14 @@ test('wallpaper: built-in motifs match the configured list and the motif contrac
 	assert.equal(BUILTIN_MOTIFS.filter(m => m.heavy).map(m => m.id).join(), 'aurora', 'aurora is the heavy one');
 });
 
+test('wallpaper: the Horizon sky carries white icon labels at its sides', () => {
+	const src = readFileSync(new URL('../src/wallpapers/motifs.js', import.meta.url), 'utf8');
+	const sky = /id: `\$\{u\}k`[^\n]*/.exec(src)[0];
+	const colors = [...sky.matchAll(/stop\([\d.]+, '(#[0-9a-f]{6})'\)/g)].map(m => m[1]);
+	assert.equal(colors.length, 4);
+	for (const c of colors) assert.ok(contrast('#ffffff', c) >= 4.5, `${c}: ${contrast('#ffffff', c).toFixed(2)}`);
+});
+
 test('wallpaper: checkMotif rejects broken definitions', () => {
 	const warnings = [];
 	const warn = m => warnings.push(m);
@@ -181,6 +189,28 @@ test('trash: add() answers false and takes nothing in when the item could not be
 		assert.deepEqual(stored(), ['one', 'three']);
 	} finally {
 		full = false;
+		trash.empty();
+		memory.clear();
+		storage.removeModule('trash-demo');
+	}
+});
+
+test('trash: a removal of many items never empties a full bin of everything else', async () => {
+	storage.registerTrash('demo-item', { restore: () => true }, 'trash-demo');
+	const { max } = DEFAULTS.trash;
+	const titles = () => trash.list().map(x => x.title);
+	const nextTask = () => new Promise(done => { setTimeout(done, 5); });
+	try {
+		assert.equal(trash.add('demo-item', 'a note', { a: 1 }), true);
+		await nextTask();
+		const kept = Array.from({ length: max + 50 }, (_, i) => trash.add('demo-item', `task ${i}`, { i }));
+		assert.equal(kept.filter(Boolean).length, max - 1, 'as many as fit; the caller keeps the others');
+		assert.ok(!kept.slice(max - 1).includes(true));
+		assert.deepEqual([titles().length, titles()[0]], [max, 'a note']);
+		await nextTask();
+		assert.equal(trash.add('demo-item', 'one more', { a: 2 }), true, 'a single item still takes the place of the oldest');
+		assert.deepEqual([titles().length, titles()[0], titles().at(-1)], [max, 'task 0', 'one more']);
+	} finally {
 		trash.empty();
 		memory.clear();
 		storage.removeModule('trash-demo');
@@ -302,6 +332,25 @@ test('reset: the plan does what the question asked — never more, never less', 
 	assert.equal(resetPlan(['settings'], ['settings'], all, null), null, 'no question asked');
 	assert.deepEqual(resetPlan(['settings', 'offline'], ['settings', 'offline'], ['settings'], ['settings', 'offline']).ids,
 		['settings', 'offline'], 'a shown id is reset even when missing from the full list');
+});
+
+test('reset: the windows of a partial reset, without what the reset apps noted in theirs', () => {
+	const session = { v: 1, active: 'calc', wins: [{ id: 'calc', min: false, state: { sum: 1 } }, { id: 'about', min: true, url: '/a.html', state: { y: 3 } }] };
+	assert.deepEqual(windowsAfterReset(session, id => id === 'calc'), {
+		v: 1, active: 'calc', wins: [{ id: 'calc', min: false, state: null }, { id: 'about', min: true, url: '/a.html', state: { y: 3 } }]
+	});
+	assert.deepEqual(session.wins[0].state, { sum: 1 }, 'the input stays');
+	assert.equal(windowsAfterReset(null, () => false), null);
+	assert.equal(windowsAfterReset({ v: 1, wins: [] }, () => false), null);
+});
+
+test('panels: a closed window\'s panel is released, other open ones stay', () => {
+	const panel = isConnected => ({ isConnected });
+	const [mine, other, gone] = [panel(true), panel(true), panel(false)];
+	const views = new Set([mine, other, gone]);
+	release(views, { body: { contains: v => v === mine } });
+	assert.deepEqual([...views], [other]);
+	for (const file of ['settings-window.js', 'wallpaper-window.js', 'trash-window.js']) assert.match(source(file), /unmount: win => release\(views, win\)/, file);
 });
 
 test('backup: rows per group; a hidden group only when the data holds one of its keys', () => {

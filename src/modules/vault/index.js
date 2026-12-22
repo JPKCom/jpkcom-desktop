@@ -11,7 +11,8 @@
    lock, and the collection itself goes with them (registry removeCollection();
    a registry without it keeps the empty collection until the page reloads).
 
-   The plain text stays in memory only. "Stay logged in" keeps just the
+   The plain text stays in memory only: groups and the vault's own Catalog are marked private,
+   so no window of theirs is in the stored session (docs/ARCHITECTURE.md §7). "Stay logged in" keeps just the
    non-extractable CryptoKey (+ file id and user name) in IndexedDB
    '<namespace>-vault'; on 'desk:ready' a kept login opens the vault again
    (after session restore and deep links, §3). A file that is gone means
@@ -131,7 +132,7 @@ function ensureCollection() {
 		col = reg.collection(cfg.collection);
 	} else if (col.source === SOURCE && col.app && !reg.has(col.app)) {
 		reg.register({
-			id: col.app, kind: 'collection', collection: col.id, name: col.name, icon: col.icon, tint: col.tint, size: [880, 580]
+			id: col.app, kind: 'collection', collection: col.id, name: col.name, icon: col.icon, tint: col.tint, size: [880, 580], private: true, nodock: true
 		}, { source: SOURCE });
 	}
 	return col;
@@ -170,7 +171,7 @@ function inject(data, login) {
 		tints: name => Object.hasOwn(D.config.theme.tints ?? {}, name)
 	});
 	if (problems.length && D.config.debug) console.info(`[vault] left out or replaced:\n  ${problems.join('\n  ')}`);
-	D.apps.extendCollection(cfg.collection, { groups, items: toCollectionItems(items), prepend: true }, { source: SOURCE });
+	D.apps.extendCollection(cfg.collection, { groups: groups.map(g => ({ ...g, private: true })), items: toCollectionItems(items), prepend: true }, { source: SOURCE });
 	current = { user: login.user, key: login.key, file: login.file, groups };
 }
 

@@ -3,17 +3,18 @@
    Markup: div.notifs[role=region] > div.notif(.is-in | .is-out) >
              button.notif-main > .tile + .notif-text > .notif-meta (span + time), .notif-title, .notif-sum
              button.notif-close
-   Banners slide in from the end side (right in left-to-right languages). They never cover the
-   desktop icons: on wide screens they sit next to the first icon column (96px wide at the
-   end, desktop-icons.css); on phones the icon grid moves below them (body.has-notifs,
-   --notifs-h set by notifications.js — desktop-icons.css). */
+   Banners slide in from the end side (right in left-to-right languages). They cover neither the
+   desktop icons nor a window's title bar; notifications.js finds the place: on wide screens next
+   to the icon columns (--icons-w, their width; 96px is one column, desktop-icons.css), below a
+   title bar that lies there (--notifs-top). On phones the icon grid moves below them
+   (body.has-notifs, --notifs-h — desktop-icons.css). */
 
 @layer shell {
 
 	.notifs {
 		--notif-from: 28px;
 		position: absolute;
-		top: calc(var(--mb-total) + 8px);
+		top: var(--notifs-top, calc(var(--mb-total) + 8px));
 		inset-inline-end: max(8px, env(safe-area-inset-right));
 		z-index: var(--z-notification);
 		display: flex;
@@ -27,10 +28,10 @@
 		--notif-from: -28px;
 	}
 
-	/* Next to the icon column, not over it (and not over the clicks meant for its icons) */
+	/* Next to the icon columns, not over them (and not over the clicks meant for its icons) */
 	body:not(.icons-hidden) .notifs {
-		inset-inline-end: calc(max(10px, env(safe-area-inset-right)) + 96px + 12px);
-		width: min(344px, calc(100% - 134px));
+		inset-inline-end: calc(max(10px, env(safe-area-inset-right)) + var(--icons-w, 96px) + 12px);
+		width: min(344px, calc(100% - var(--icons-w, 96px) - 38px));
 	}
 
 	.notif {

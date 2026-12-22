@@ -140,15 +140,11 @@ export function createI18n({ languages, defaultLang, debug = false, load, loadMe
 		const where = dir ? `${dir}${id}.js` : `locales/${id}.js`;
 		const p = Promise.resolve()
 			.then(() => (dir ? importFile(where) : load(code, ns)))
-			.then(d => sanitize(d, where))
-			.catch(err => {
-				note(`${where} could not be loaded (${err?.message ?? err})`);
-				return {};
-			})
-			.then(d => {
-				dicts.set(id, Object.freeze(d));
-				pending.delete(id);
-			});
+			.then(d => { dicts.set(id, Object.freeze(sanitize(d, where))); })
+			/* not kept as empty: a failed import does not tell a missing file from a lost connection, so the
+			   next use() or setLang() asks again (one request per missing file) */
+			.catch(err => note(`${where} could not be loaded (${err?.message ?? err})`))
+			.then(() => { pending.delete(id); });
 		pending.set(id, p);
 		return p;
 	}
@@ -337,9 +333,10 @@ export function createI18n({ languages, defaultLang, debug = false, load, loadMe
 		}
 		target = code;
 		try {
-			await use([...namespaces], code);
-			/* namespaces added while loading (a module set up meanwhile) — usually cached already */
-			await use([...namespaces], code);
+			const known = [...namespaces];
+			await use(known, code);
+			/* namespaces added while loading (a module set up meanwhile) */
+			await use([...namespaces].filter(ns => !known.includes(ns)), code);
 		} catch (err) {
 			if (seq === switchSeq) target = null;
 			throw err;

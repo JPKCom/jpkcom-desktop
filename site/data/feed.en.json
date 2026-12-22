@@ -6,6 +6,15 @@
 	"authors": [{ "name": "Jean Pierre Kolb", "url": "https://www.jpkc.com/" }],
 	"items": [
 		{
+			"id": "jpkcom-desktop-1.5.0",
+			"url": "../content/en/changelog.html?release=1.5.0",
+			"title": "JPKCom Desktop 1.5.0 released",
+			"summary": "Windows can be moved and resized without dragging, music stops when the desktop shuts down, and windows, apps and the offline copy work more reliably.",
+			"content_text": "JPKCom Desktop 1.5.0 makes windows easier to use by keyboard and touch and improves apps, start and offline copy. See the changelog for the details.",
+			"date_published": "2026-12-22T20:45:00+01:00",
+			"tags": ["release"]
+		},
+		{
 			"id": "jpkcom-desktop-1.4.1",
 			"url": "../content/en/changelog.html?release=1.4.1",
 			"title": "JPKCom Desktop 1.4.1 released",

@@ -28,11 +28,12 @@ reasonable time to release a fix before you publish details.
 
 | Version | Supported |
 |---|---|
-| 1.4.x | yes |
-| 1.3.x | no — please update to 1.4 |
-| 1.2.x | no — please update to 1.4 |
-| 1.1.x | no — please update to 1.4 |
-| 1.0.x | no — please update to 1.4 |
+| 1.5.x | yes |
+| 1.4.x | no — please update to 1.5 |
+| 1.3.x | no — please update to 1.5 |
+| 1.2.x | no — please update to 1.5 |
+| 1.1.x | no — please update to 1.5 |
+| 1.0.x | no — please update to 1.5 |
 | < 1.0 | no (never released) |
 
 Only the latest release of the latest minor version receives security fixes.

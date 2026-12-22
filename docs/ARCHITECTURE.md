@@ -69,7 +69,7 @@ Contents
 ## 2. Layout
 
 ```
-index.html                  shell markup; core CSS <link>s; site/config.js → src/boot/theme.js → src/boot/main.js
+index.html                  shell markup; core CSS <link>s; site/config.js → src/boot/preload.js → src/boot/theme.js → src/boot/main.js
 manifest.webmanifest, sw.js (P12, at the root for the scope)
 site/                       EVERYTHING a site owner customises
   config.js                 window.DESKTOP_CONFIG (classic script, all keys optional)
@@ -77,17 +77,20 @@ site/                       EVERYTHING a site owner customises
   content/<lang>/*.html     Reader pages            (P11; pages cache, §14)
   content/…                 images, Markdown, demos (data files, network first, §14)
   data/fortunes/<lang>.json, data/feed.<lang>.json  (P11; data files, network first, §14)
+  theme.css                 the site's own token values (docs/theming.md); empty as shipped, but it must exist
+  modules/<id>/index.js     site modules and apps (§8, §21), listed as { id, src }; the example is hello/
   vault/                    sealed .bin files (none shipped, .gitignored)
   wallpapers/               image wallpapers
   icon-sets/<name>.json     site icon sets (optional, config.iconSets; §13) — none shipped, git-ignored
 locales/<lang>/_meta.js     { name, intl, dir, yes }
 locales/<lang>/<ns>.js      export default { key: 'text' | { one, other, … } }
+src/boot/preload.js         GENERATED preload hints (classic, committed; §3)
 src/boot/theme.js           classic pre-paint script
 src/boot/main.js            ES module entry
 src/core/                   config env store bus i18n dom icons icon-sets a11y registry router net consent
                             storage-registry modules services api
 src/wm/index.js             core part 'wm':    wm.js (core + kinds web/app/native) wm.css; P1 adds snap.js tilemenu.js
-                                                overview.js session.js
+                                                arrange.js overview.js session.js
 src/shell/index.js          core part 'shell': menus.js menus.css (engine); P2 adds menubar dock launcher desktop-icons shortcuts
                                                 context-menu menubar-fit title-fit clock lang power deeplinks
                                                 drop notifications + css)
@@ -99,7 +102,7 @@ src/css/                    layers.css tokens.css base.css components.css
 src/icons/tabler.js         GENERATED Tabler subset (committed)
 src/icons/custom.js         hand-drawn glyphs (jpk, wc-*, tile-*) and the JPKCom logo builder
 assets/icons/               favicon (JPK monogram); PWA icons (P12) — brand assets, not MIT
-tools/                      build-icons.mjs serve.mjs i18n-check.mjs browser-check.mjs
+tools/                      build-icons.mjs build-preload.mjs serve.mjs i18n-check.mjs browser-check.mjs
                             validate-manifest.mjs (P11: checks site/apps.js against the config)
                             seal-vault.mjs (P7: seals private bookmarks for the vault)
                             icon-set-files.mjs (reads config.iconSets for validate and seal; not a CLI)
@@ -110,6 +113,7 @@ docs/deploy.md              the deployment guide (P12)
 docs/server/                server configurations (P12): apache.htaccess nginx.conf Caddyfile ferron.conf (Ferron 3)
                             ferron.kdl (Ferron 2) static-web-server.toml
 tests/*.test.mjs            node --test unit tests for pure functions
+tests/browser/*.mjs         scenarios for tools/browser-check.mjs (§22); CI runs them in a job of their own
 README.md, CREDITS.md, LICENSE
 ```
 
@@ -139,6 +143,7 @@ main.js
                          _meta of all languages and the 'core' namespace for the whole fallback chain
                          side by side → <html lang dir>
   3. site data           import(config.site.data) → registry.load(); registry.authorLinks(config.author.links)
+                         (no default export → console.error, the desktop starts without the site's apps)
      icon sets           fetch every config.iconSets file (JSON) → cleanIconSet() → icons.addIconSet();
                          a set that fails in any way is warned about and left out — never fails the boot
      icon replacement    once 2 and 3 are done: icons.setIconReplace(config.iconReplace) — pairs whose
@@ -148,7 +153,8 @@ main.js
   5. modules.loadAll()   [core: wm, shell, panels] → config.modules → config.apps
                          imported in parallel; ordered by `requires`; all i18n namespaces + styles loaded;
                          then per module: register parts → await setup(Desk) → 'module:loaded'
-                         (a failing setup → everything its descriptor declared is withdrawn → 'module:failed')
+                         (a failing setup, or one not done after 10 s → everything its descriptor declared is
+                         withdrawn → 'module:failed')
                          finally: warn about site override records no app picked up → 'modules:ready'
   6. body.is-ready; emit 'desk:ready'   ← session restore, deep links, boot screen end, feed check, …
      no 'power' service → main.js removes html[data-boot] itself (also when the boot fails; at the
@@ -183,7 +189,11 @@ Rules:
   another release while an update is under way, is no reason); `main.js` reports `'failed'` (the boot rejected,
   or the core part `wm` or `shell` is not there). When nothing at all has arrived for 30 s it says "still
   loading" instead (`role="status"`); every file that arrives starts that wait again. A start that
-  succeeds after all (`'ready'`) removes the notice. Its texts are part of `theme.js` (`en`, `de`, English
+  succeeds after all (`'ready'`) removes the notice. A browser older than the style sheets need
+  (`docs/deploy.md` §2 "Supported browsers") is told so in the same box: with a button to go on once the
+  desktop is there, instead of the hint at the connection when it could not start. `theme.js` asks the
+  browser's CSS parser (a nested rule that begins with an element name, `:has()`), never its name; newer
+  requirements of the style sheets go into that test and into the list there. Its texts are part of `theme.js` (`en`, `de`, English
   for every other language), because the locale files may be what is missing; the language follows the
   order of `detect()` (§12). `'desk-start'` is internal to these two files, no bus event.
 
@@ -428,7 +438,7 @@ export default {
 | `scope` | folder path | `web`: where a stored or linked location of the window may lie (session restore, deep links, `launch(id, { url })`) — root-relative (`'demos/clock/'`) or, for a folder **outside** the installation root, root-absolute (`'/wiki/'`). Default: inside the root the start page's first folder below it, outside the root the start page's own folder (§15 `acceptPath`). Never the root or a parent of it, never root-absolute inside the root; no `..`, `?`, `#`, `;`, `%2f`/`%5c`/`%2e`, scheme or `//host` — an invalid value is warned about and ignored |
 | `linkPaths` | boolean | `web`: a deep link may open the window at a location of its own (`#app=<id>&path=/…`, §15). Default `false`: such a link opens the start page. Leave it off for apps that show content you do not control (uploads, user pages) and sandbox those (§5) |
 | `size` | `[w, h]` | default window size |
-| `fixed`, `desktop`, `dock`, `hidden`, `nodock`, `transient`, `download` | boolean | as in the original (`desktop`/`dock`: default placement; `hidden`: not in "All apps"; `nodock`: never pinnable; `transient`: never in session/deep links) |
+| `fixed`, `desktop`, `dock`, `hidden`, `nodock`, `transient`, `private`, `download` | boolean | as in the original (`desktop`/`dock`: default placement; `hidden`: not in "All apps"; `nodock`: never pinnable; `transient`: never in session/deep links; `private`: its window is never in the stored session — the vault's own Catalog) |
 | `alias` | app id | shows and launches the target (see **Aliases** below) |
 | custom fields | any | kept as they are |
 
@@ -486,7 +496,9 @@ Registry adds: `source` (`site`/`module`/`author`/…), `module`, and for collec
   webLabel: { en: 'Tools on the website', de: 'Werkzeuge auf der Website' },   // … and "Overview on the web"
   man: 'manuals/{lang}/{slug}.md' | { en: 'help/en/tools/{slug}.md', de: 'help/tools/{slug}.md' } | false,
                                                               // terminal `man` for every item (template, see below)
-  groups: [{ id, name, desc, icon, tint }],
+  private: false,             // true: the Catalog app the registry makes is private and nodock (nothing about it is stored)
+  groups: [{ id, name, desc, icon, tint,
+             private }],        // true: the Catalog does not store that this group was shown (an unlocked vault's groups)
   items: [{ slug, group, name, desc, url | app, icon, tint, mark, kind, size,
             docs, guide,            // URL or { lang: url }: Catalog status-bar actions ("Documentation" should be a page)
             man,                    // path or { lang: path } or false: terminal `man` (text manual; wins over docs)
@@ -680,7 +692,9 @@ The extension points in detail (the owning package's doc in `docs/packages/` has
   `mime` matches its type or whose `accept` lists its extension; **without `accept`/`mime` the key**
   (`'text'`, `'audio'`, `'video'`, `'image'`) **selects the shell's built-in detection** of that kind.
   With `multiple: true` the handler gets all its files of a drop at once (playlists, the viewer), otherwise
-  one after the other; at most `max` per drop. `label` must be a phrase that fits the drop overlay's "Opens {list}" (e.g.
+  one after the other; at most `max` per drop (a number, or `(ctx) → number` when it depends on where the files
+  were dropped) — the shell names the files above it, and those no handler takes, in one short message, so a
+  handler stays silent about them. `label` must be a phrase that fits the drop overlay's "Opens {list}" (e.g.
   `'@editor.dropLabel'` = "text in the editor"). `ctx = { target, files }` (`target`: the element dropped on).
 - **`settings`** (P3) — `[{ id, section, order, render(ctx) → Node | Node[] | null }]`, `ctx = { section,
   row, toggle, segments, select, button, redraw, h, t, L }` (the row helpers of the `settings` service).
@@ -701,7 +715,8 @@ The extension points in detail (the owning package's doc in `docs/packages/` has
   `Desk.search.addProvider(def) → remove()`. The search opens on "/" in the bubble phase: an app that
   uses "/" as a key itself must call `preventDefault()`.
 - **`calendar`** (P6) — `[{ id, order, render(ctx) → Node | null }]`, `ctx = { view: { y, m } (m 0-based),
-  today: Date, close(returnFocus), redraw() }`; shipped: holidays 0, weather 10, notify 20.
+  today: Date, close(returnFocus), redraw(), fmtDate(date, opts) }` (`fmtDate`: `i18n.fmtDate()` in the
+  calendar of the grid, which is Gregorian, also where the language's own one has other months); shipped: holidays 0, weather 10, notify 20.
 - **`terminal`** (P9) — `{ <name>: { run(args, io, ctx), help, usage, man, complete(word, ctx) → string[],
   hidden, when() → boolean } }`; `help`/`usage`/`man` are `'@ns.key'`, `{ lang: text }`, a string or a
   function. `io`: `say(text | nodes, cls?)`, `err(text)`, `dim(text)`, `table(rows)`, `heading`, `blank`,
@@ -745,6 +760,14 @@ Loader behaviour:
   **Not undone by the loader**: DOM listeners and timers the module creates itself — so write `setup()`
   to add them **last**, after every step that can throw. Services that keep per-module registrations
   (wallpaper motifs, terminal commands, …) drop them themselves on `'module:failed'`.
+- **`setup()` must not wait for the network** (or for anything else that may never answer): setups run one
+  after another, and the whole start waits for each. One that is not done after 10 s (`SETUP_LIMIT_MS`) counts
+  as failed — reported with its id, withdrawn as above — and the start goes on. When its code continues after
+  all, reading anything from the `desk` it was given throws, which ends it there. Not stopped: parts it took
+  from the desk before the wait (`setup({ wm, provide })`, `const { bus } = desk`) and a `Desk` it imported
+  itself — what it registers through them stays although the module counts as failed. Fetch after the start instead (`'desk:ready'`), or in `mount()`.
+- A stylesheet or window file (`windowStyles`, `load()`) that does not load is asked for again when the
+  window is opened the next time — for an app of the module and for a window of a kind it defined with `load()`.
 - `stub: true` → placeholder, nothing registered.
 
 ## 9. Public Desk API
@@ -752,7 +775,7 @@ Loader behaviour:
 `import Desk from 'src/core/api.js'` (frozen) — also `window.JPKDesk`.
 
 ```ts
-Desk.version: string                          // '1.4.1'
+Desk.version: string                          // '1.5.0'
 Desk.project: { name, author, url, repo, license }
 Desk.config                                   // deep-frozen effective config
 
@@ -800,7 +823,7 @@ Desk.store     Desk.V     Desk.storage
 // Apps, collections, URLs (§15)
 Desk.apps                                      // registry: get has list available impl implReady loadImpl register … items collection data
 Desk.launch(id, opts?) → boolean
-Desk.openUrl(url, base?) → boolean
+Desk.openUrl(url, base?, from?) → boolean
 Desk.router: { resolveUrl, isExternal, relPath, route, pageApp, pageAllowed, openUrl, acceptPath }
 Desk.download(url, fileName?)
 Desk.IMAGE_EXT: RegExp     Desk.initials(name) → string
@@ -843,6 +866,7 @@ each service offers; arguments, return values and behaviour in detail are in the
 |---|---|---|
 | `wm` | core part `wm` | §19 (incl. `wm.canPopOut(win)`, §19.1) |
 | `snap` | P1 | `{ enabled, zone }` (getters), `zoneAt(pointerEvent) → 'max'\|'left'\|'right'\|null`, `cancel()` |
+| `arrange` | P1 | move and resize a window by arrow keys or single clicks: `move(win?) → boolean`, `resize(win?) → boolean` (default: the active window), `close()`, `isOpen()` |
 | `overview` | P1 | `toggle()`, `open()`, `close()`, `active` (getter), `isOpen()` |
 | `session` | P1 | `save()`, `restore()`, `keeping()`, `setKeeping(on)`, `persist()`, `read()` (the validated stored session) |
 | `menus` | core part `shell` | §20 (engine + `register()`); P2 registers the menus |
@@ -860,7 +884,7 @@ each service offers; arguments, return values and behaviour in detail are in the
 | `langmenu` | P2 | `render()`, `set(code)`, `items()`, `button` |
 | `settings` | P3 | `show(section?)`, `sections()`, `redraw()`; row helpers `row()`, `toggle()`, `segments()`, `select()`, `button()` (positional arguments or one options object); `addSection(def) → remove()`, `addRow(def) → remove()`; `get() → { theme, accent, resolved }`, `set('theme' \| 'accent', value) → boolean` |
 | `wallpaper` | P3 | `register(motif, { module }?) → boolean` (withdrawn on that module's `'module:failed'`), `unregister(id)`, `set(value)`, `get()`, `menuItems()`, `motifs() → [{ id, name }]`, `keyOf(value)`, `open()` |
-| `trash` | P3 | `add(type, title, data) → boolean`, `count()`, `list()`, `putBack(id) → Promise<boolean>`, `purge(id)`, `empty()`, `askEmpty() → Promise` (waits for the trash window's code), `open()` |
+| `trash` | P3 | `add(type, title, data) → boolean` (false: not in the bin, the caller keeps the item — storage full, or a removal of several items has filled the bin, `config.trash.max`), `count()`, `list()`, `putBack(id) → Promise<boolean>`, `purge(id)`, `empty()`, `askEmpty() → Promise` (waits for the trash window's code), `open()` |
 | `install` | P3 | `state` (getter: `'installed' \| 'offer' \| 'share' \| 'menu' \| 'off'`), `enabled` (getter), `run()` |
 | `backup`, `about`, `help` | P3 | `backup.download()`, `.snapshot()`, `.open()`; `about.open()`; `help.open()` |
 | `reader` | P4 | `open(url) → boolean` |
@@ -876,7 +900,7 @@ each service offers; arguments, return values and behaviour in detail are in the
 | `media` | P10 | `open(files) → Promise<number>`, `add('audio' \| 'video', files) → Promise<number>` (the players' window code loads on demand; 0 when nothing was added), `kindOf(file)`, `types()` |
 | `fortune` | P11 | `random({ cat }?) → Promise<{ text, lang, cat, by, url } \| null>` (a built-in saying; `null` with `fortune.local: false`), `addProvider(def, { module }?) → boolean` (the provider definition as in §8 `fortuneProviders`; `module`: the adding module's own id — the provider is dropped on its `'module:failed'`; add during `setup()`), `providers() → ids`, `source() → 'local' \| 'remote' \| null` (`null`: online only and no usable online source) |
 
-Popovers/overlays (menus, calendar, launcher, search, overview, tile menu) close each other via the
+Popovers/overlays (menus, calendar, launcher, search, overview, tile menu, the move and resize bar) close each other via the
 bus: before opening, emit `'popovers:close'` with `{ except: '<own name>' }`; listen to it and close
 unless you are the exception. Also close on window `blur` (click into an iframe). Note that
 `wm.show()`/`wm.open()` move the focus into a window's iframe, which fires window `blur` as well: a
@@ -898,7 +922,7 @@ Every event is also dispatched on `document` as `CustomEvent('<namespace>:<name>
 | `storage:reset` | `{ groups }` | storage registry |
 | `storage:groups` | `{ id }` | the owner of a reset group with `visible()` (§14), whenever its answer may have changed — Settings redraws its reset section |
 | `apps:change` | `{}` | registry (batched) |
-| `consent:register` / `consent:change` | `{ id, removed? }` / `{ id, granted }` | consent (`removed: true` on unregister; `id: null` = `revokeAll()`: every consent withdrawn — handle it like your own id) |
+| `consent:register` / `consent:change` | `{ id, removed? }` / `{ id, granted }` | consent (`removed: true` on unregister; `id: null` = `revokeAll()`: every consent withdrawn — handle it like your own id); also for a change made in another tab, one event per service |
 | `service:provide` | `{ name }` | services |
 | `service:remove` | `{ name }` | services (a failed setup()'s service is withdrawn, §8) |
 | `module:loaded` | `{ id, kind }` | module loader |
@@ -906,7 +930,7 @@ Every event is also dispatched on `document` as `CustomEvent('<namespace>:<name>
 | `modules:ready` | `{ loaded, failed }` | module loader |
 | `desk:ready` | `{}` | boot |
 | `theme:change` | `{ theme, resolved, accent }` | settings (P3) |
-| `wallpaper:change` | `{ value }` | wallpaper (P3) |
+| `wallpaper:change` | `{ value }` | wallpaper (P3) — also when another tab chose one |
 | `popovers:close` | `{ except }` | anyone opening a popover |
 | `menus:refresh` | `{}` | anyone (app name, window list changed) |
 | `window:open` / `window:focus` / `window:change` / `window:minimize` / `window:close` | `{ win, restore }` / `{ win }` / `{ win, reason }` / `{ win, min }` / `{ win }` | wm (§19.4) |
@@ -914,8 +938,9 @@ Every event is also dispatched on `document` as `CustomEvent('<namespace>:<name>
 | `overview:open` / `overview:close` | `{}` | overview (P1) |
 | `dock:change` | `{ pins }` | dock (P2) |
 | `trash:change` | `{ count }` | trash (P3) |
+| `power:down` | `{ restart }` | power (P2): the desktop restarts (`restart: true`) or shuts down; the screen goes dark. What makes noise or runs on its own stops here — `<audio>` and `<video>` elements, also in web windows of this origin, are paused by the shell; web windows of another origin are out of reach and stay as they are. After the browser's "leave this page?" the desktop may stay (`power.isOff()` is false again): nothing starts by itself then |
 | `install:change` | `{ state }` | install (P3): install offer arrived/used, app installed, display mode changed |
-| `install:update` | `{}` | install (P3): the service worker has a new version ready (`{ type: 'desk:update' }`, P12) — one reload away; the install service also shows a banner offering the reload |
+| `install:update` | `{}` | install (P3): the service worker has a new version ready (`{ type: 'desk:update' }`, P12) — one reload away; once per message, so again for a still newer version; the install service also shows a banner offering the reload |
 | `vault:change` | `{ unlocked, user }` | vault (P7): after every unlock, lock (also one from another tab, §14) and `resume()` |
 | `calendar:open` | `{ section }` | calendar (P6) |
 | `calendar:close` | `{}` | calendar (P6) |
@@ -969,7 +994,9 @@ matchLanguage(offer, preferred) → code | null   // named export of src/core/i1
   // returns the offered spelling. tools/build-preload.mjs copies its source into src/boot/preload.js,
   // so the preload hints predict exactly the language detect() picks.
 i18n.setLang(code) → Promise<boolean>   // loads every namespace in use, stores 'lang', sets <html lang dir>, emits 'lang:change'
+  // for this tab only: other open tabs keep their language until they load again (someone may be reading there)
 i18n.use(ns | ns[], code?) → Promise    // load namespaces (modules: use descriptor.i18n instead)
+  // a file that does not load falls back along the chain and is asked for again by the next use() or setLang()
 i18n.has(key) → boolean     i18n.chain(code?) → codes     i18n.isYes(answer) → boolean
 i18n.fmtNumber(n, opts?)     i18n.fmtDate(d, opts = { dateStyle: 'medium' })     i18n.fmtTime(d, opts = { hour, minute })
 i18n.dateParts(d, opts) → { weekday, day, month, … }     i18n.fmtBytes(n, { digits = 1 })
@@ -1221,7 +1248,7 @@ and reset follow them without a hand-kept list — the original's key names are 
 | panels (P3) | `wallpaper` | json | yes | `wallpaper` |
 | panels (P3) | `trash` | json | yes | `trash` |
 | notify (P6) | `notify` (`'on'`/`'off'`) | text | yes | `settings` |
-| notify (P6) | `feed` | json | no | `session` |
+| notify (P6) | `feed` (`{ <lang>: ms, paths: { <lang>: [path] } }`) | json | no | `session` |
 | weather (P6) | `weather` (place, rounded coordinates) | json | yes | `settings` |
 | weather (P6) | `weather-data` (last result) | json | no | `session` |
 | notes / todo / editor / calc (P8) | `notes` / `todos` / `editor` / `calc` | json | yes | `notes` / `todos` / `editor` / `calc` |
@@ -1245,12 +1272,14 @@ Other storage:
   installation path, `<hash>` over the precache-relevant config and `offline.fastStart`), `<namespace>:<base>:<version>-<hash>-next`
   (a prepared update, `config.offline.fastStart`: complete only with its marker entry `sw.js?complete`; the
   next start of the desktop moves it into the shell cache) and `<namespace>:<base>:pages` (Reader
-  pages). Besides files, the shell cache holds two entries of the worker's own under its URL with a
+  pages). Besides files, the shell cache holds entries of the worker's own under its URL with a
   query (`sw.js` itself is never cached, so they name no file): `sw.js?files`, the JSON list of the code
   files of the last complete crawl (written by an install whose crawl had no network failure — a transient
   HTTP answer, 5xx/408/429, counts as one; after one
   there is no list, an older one is deleted —, and by the start that moves a prepared update in place from
-  the list in its `sw.js?complete`), and `sw.js?changed`, from install to activate only (see
+  the list in its `sw.js?complete`); in its place, after a crawl with such failures, `sw.js?missing`, the
+  JSON list of the code files without a final answer (*A file that never answers* below); and
+  `sw.js?changed`, from install to activate only (see
   *Same cache name* below). The update check never compares them with the server. Activation and the `offline` reset delete **every cache of this naming scheme for their own
   base**, whatever the namespace; other installations and other apps of the origin keep theirs. Answers
   with `Cache-Control: no-store` or `private` are never stored; `config.vault.dir` is never cached.
@@ -1267,7 +1296,10 @@ Other storage:
   the shell (code). Data files are fetched network first (offline or after `offline.timeoutMs`: the last
   copy), also with `offline.fastStart`; the update check never compares them and a prepared update never
   contains them, so changing one never offers a new version. Code is answered from the copy (fast start) and
-  changes only as a whole — **code never mixes; data is always the server's current version.** Older code
+  changes only as a whole — **code never mixes in the page that starts; data is always the server's current
+  version.** (Another tab, open since before the update moved in place, still runs its old code and gets new
+  files for windows it opens for the first time; its banner offers the reload. The worker cannot tell the
+  reload of that tab from a second tab, so the update does not wait until all others are closed.) Older code
   may therefore read current data for one session (until the offered reload): a data file must stay
   readable by the previous code — add fields, do not rename or remove them; an incompatible format gets a new
   file name. Icon ids named in data must already be in the deployed `src/icons/tabler.js` or site icon set. Run-time data of
@@ -1295,11 +1327,26 @@ Other storage:
   the files the shell lacks (or has only as runtime copies) join it in place — a data file only when it is
   missing —, `sw.js?files` is renewed, `-next` deleted, nothing announced. Else it is an update: the data
   files leave `-next`, then marker, `desk:update`, moved in place at the next start.
-  A crawl with network failures keeps nothing, as for an update; the next start tries again. A transient
+  A repair whose crawl did not reach every file keeps what arrived — it replaces nothing, and each file is the
+  one a page would get from the server anyway; the others are noted as missing (below). An update's crawl with
+  network failures keeps nothing; the next start tries again. A transient
   HTTP answer — a server error (5xx), `408` or `429` (a rate limit) — counts as one: an update is never
   marked complete with the old copy of a changed file, and an install that met one writes no `sw.js?files`.
   (A final answer — `404`, `410`, `403` … — or one the worker may not keep — `no-store`, `private` — is no
   network failure: the copy is complete without that file.)
+  **A file that never answers** — it always fails with a server error, or something between the visitor and the
+  server blocks it — does not hold updates back for ever, and an incomplete copy still never replaces a
+  complete one (`inTheWay()`). An update is dropped when a code file without a final answer is part of the
+  copy in use (its old version would stay next to new code), or when only the new version names it. It goes
+  on without a file the copy in use lacks as well for the same reason (`sw.js?missing`: nothing gets lost), and
+  without a picture or font (`PASSIVE`: an old one, or none, breaks no page). The same rule decides whether a
+  worker with another shell cache name installs. While files are missing there is no `sw.js?files`
+  but the list of the missing ones (data files too, though they never count for an update); the update check
+  asks for these alone and crawls again once one of them answers. What is back joins the copy, the list keeps
+  the rest — so a file that never comes costs one request per check, not a crawl.
+  **How much is kept**: a crawl follows references to at most 800 files (`MAX_FILES`, a safety net: a full
+  desktop has about 200); further ones are left out with a warning in the console that counts them. The
+  locale files come on top, whatever their number, so no language is left out, however many the site offers.
   **Another page instead of the file**: a server that sends the desktop's files to a login or maintenance
   page of the same origin answers `200` with HTML. Such an answer (`otherPage()`: a script or stylesheet of
   another content type; any other file when a redirect led to HTML; a redirected `index.html` without the
@@ -1309,7 +1356,7 @@ Other storage:
   server shows for files it does not have, a final answer like a `404`.
   **An update that does not arrive** as a whole: when a worker with another shell cache name installs next
   to an active one and a code file is missing without a final answer (network, 5xx/408/429, storage full),
-  the install fails and its cache is deleted — the worker in charge keeps its complete copy, and the
+  the install fails (except for files not in its way, above) and its cache is deleted — the worker in charge keeps its complete copy, and the
   browser tries again at its next look at `sw.js`. Data files do not count. A first installation, and one
   into the cache name in use, stay tolerant (the next update check completes the copy).
   **The worker's own `site/config.js`**: when the import fails in the network the install asks the server
@@ -1385,7 +1432,10 @@ router.pageAllowed(path) → boolean
    // folder (createRouter({ reserved }): config.vault.dir). Deep links '#/<path>' there (a page or a file — not an
    // app route) are ignored silently; the Reader's acceptUrl refuses them (session values); openUrl() and links
    // inside a Reader page send a link there to a new tab, a page that redirects there shows "Page unavailable"
-router.openUrl(raw, base?) → boolean       // external → tab; app → launch; page → launch(pageApp, { url }); else tab
+router.openUrl(raw, base?, from = 'launch') → boolean   // external → tab; app → launch; page → launch(pageApp, { url }); else tab
+   // a routed app gets { url } when the link goes to a location of its own there and the app accepts it
+   // (wm.acceptUrl(app, path, from) — from: 'launch' for links inside the desktop, 'link' for the address bar,
+   // so there only with app.linkPaths); a start page (in any language) or a refused location: the app alone
    // a route or page app whose launch() fails (module missing) falls back to a new tab — a link never goes nowhere
 router.acceptPath(start | start[], path, scope?) → path | null
    // may a same-origin path open in a window whose start page is start (an absolute URL; an array = one per
@@ -1414,16 +1464,20 @@ launch(id, opts?) → boolean                // alias → target; launcher → t
 // Deep links (shell, P2 — src/shell/deeplinks.js; hash data is untrusted, §5)
 //   #/<path>                   a same-origin page the desktop way (openUrl). Written as readable as one
 //                              decoding allows: a '%' that it would turn into another path ('%26', '%23',
-//                              '%3F', '%2F', '%25' …) is written as '%25'; '%C3%A4' and '%20' stay
+//                              '%3F', '%2F', '%25' …) is written as '%25'; '%C3%A4' and '%20' stay.
+//                              Written for page windows, and for a routed app at its start page
 //   #app=<id>                  an app
 //   #app=<id>&path=/<path>     an app at a location of its own: the kind's acceptUrl(app, path, 'link')
 //                              decides (web: only with app.linkPaths); refused → the app opens as with
 //                              #app=<id>. Written for windows whose location is not their start page and
-//                              leads back to them only this way ('%' written as '%25': one decoding
-//                              gives the exact path). path= comes last.
+//                              that a link may open there ('%' written as '%25': one decoding gives the
+//                              exact path); a window no link may open there is written as #app=<id>.
+//                              path= comes last.
 //   #app=<id>&<name>=<value>…  unknown parameters (before path=) are ignored (since 1.2) — future
 //                              parameters degrade to opening the app
 //   #search=<text>             the search
+// History: every new window is an entry { desk: position, id, hash, trail }; Back closes what the entries left
+// behind opened, Forward opens it again — also several steps at once and after a reload (docs/packages/p02-shell.md)
 ```
 
 **Availability**: `registry.available(app)` is true only when the app can open now — its kind passes the
@@ -1452,7 +1506,8 @@ Cross-origin: `credentials: 'omit'`, `referrerPolicy: 'no-referrer'`. With `serv
 is refused unless `consent.granted(id)`.
 
 Two gates per service: `config.services[id] === true` (site offers it; default all `false`) and the
-user's consent (`consent.set(id, true)`, stored `consent-<id>`). Services are declared in
+user's consent (`consent.set(id, true)`, stored `consent-<id>`; a change in another tab arrives here as
+`'consent:change'` as well). Services are declared in
 descriptors (`consent: [{ id, hosts, label, hint }]`); the settings section "Online services" lists
 `consent.list()`; `consent.hosts()` gives the hosts for the CSP `connect-src`. A module asks before
 the first request with **`consent.ask(id, { within })` → `Promise<boolean>`**: true at once when granted,
@@ -1521,7 +1576,7 @@ Tokens (`src/css/tokens.css`):
 | Fixed surfaces | `--menubar-bg --calc-bg --calc-op --media-stage --boot-bg --boot-fg --reader-code-bg --scroll-code-thumb --term-user --term-error` |
 | Details | `--switch-knob --swatch-edge --icon-label-outline --match --match-current --mark-on-accent --fortune-mark` |
 | Type | `--font --font-mono --icon-stroke --icon-duo-opacity --icon-duo-color` |
-| Layout | `--mb-h --mb-total --bar-h --radius-win --radius-menu`, window controls `--wc-box-w --wc-box-h --wc-dot --wc-glyph-size` (compact: larger `--mb-h --bar-h --tile --radius-win --wc-*`, `--bounce`, `--dock-space` — the height the Dock takes at the bottom, for sheets that must end above it); per window `--title-side` (title fitting) |
+| Layout | `--mb-h --mb-total --bar-h --radius-win --radius-menu`, window controls `--wc-box-w --wc-box-h --wc-dot --wc-glyph-size` (the box spaces the dots; every button reacts to at least 24 × 24 px, whatever its box; compact: larger `--mb-h --bar-h --tile --radius-win --wc-*`, `--bounce`, `--dock-space` — the height the Dock takes at the bottom, for sheets that must end above it); per window `--title-side` (title fitting) |
 | Stacking | `--z-overview 790 --z-launcher 800 --z-dock 900 --z-menubar 1000 --z-notification 1050 --z-tilemenu 1060 --z-menu 1100 --z-popover 1150 --z-boot 5000` (windows stack inside `#workspace`, an isolated context below all of them) |
 | Motion | `--ease`, `--anim` (= `config.ui.animMs`, set by `theme.js` before the first paint), `--dur: var(--anim)` (window transitions — JS timers and CSS use the same duration) |
 | WM | `--win-min-w --win-min-h` (from `config.wm.minSize`, set by `initWM()`) |
@@ -1583,6 +1638,7 @@ wm.open(app | appId, opts?) → Win | null
    // there — win.ready (Promise<boolean>) resolves then. Until then serialize() answers with opts.state,
    // reopen() options wait for the mount, the other hooks of 'app'/'native' do nothing.
 wm.close(win, { force = false }?) → boolean      // the kind's beforeClose(win) may veto (false) or answer later (Promise<boolean>)
+                                                  // while that answer is pending, close() asks no second time
 wm.closeAll()                                     // every window; each beforeClose still asks
 wm.show(win)                                      // from the dock if minimised, to the front, focus inside, kind focus()
                                                   // (a question open in the window gets the focus instead)
@@ -1641,7 +1697,7 @@ wm.active() → Win | null   wm.get(appId) → Win | null   wm.has(appId)   wm.i
 | `actions()` | the `.win-actions` container at the end of the bar (created on first use) |
 | `addActions(...nodes)` | appends buttons to it, returns the container |
 | `button({ icon, label, onClick, pressed?, cls?, disabled? })` | a `.win-btn` with `aria-label` + `title` = label (`aria-pressed` when `pressed` is given) |
-| `rect` | free geometry `{ x, y, w, h }` in workspace pixels (read; write through `wm.rect(win, r)`): what the person wants. In a smaller browser window only what is shown is limited (`wm.rectOf(win)`; a `fixed` window taller than the space above the dock fills that space); moving writes the position, resizing the pulled axis |
+| `rect` | free geometry `{ x, y, w, h }` in workspace pixels (read; write through `wm.rect(win, r)`): what the person wants. In a smaller browser window only what is shown is limited (`wm.rectOf(win)`: the title bar always stays above the dock; a `fixed` window taller than the space above the dock fills that space); moving writes the position, resizing the pulled axis |
 | `layout` | `null` \| `'max'` \| `'left'` \| `'right'`; getters `max` (boolean) and `tile` (`'left'`/`'right'`/`null`) |
 | `min` | minimised to the dock |
 | `isActive` | getter |
@@ -1742,6 +1798,8 @@ wm.addDecorator({ wire(win), unwire?(win), relabel?(win), beforeZoom?(win) → f
 wm.addDragHandler({ start?(win, ev), move?(win, ev), end?(win, ev, dragged) → 'left'|'right'|'max'|null }) → remove()
    // follows title-bar drags (pointer events in viewport coordinates). A layout returned by end() is
    // applied animated — P1 snap.js shows its preview in move() and returns the zone in end().
+   // end() always comes; dragged is false without a drag and when it was not finished by letting go (the
+   // system took the gesture over, the window closed) — a returned layout is ignored then.
 wm.area() → { w, h }                 // usable workspace above the dock
 wm.layoutRect('max'|'left'|'right') → { x, y, w, h }      // e.g. the snap preview
 wm.rectOf(win) → { x, y, w, h }      // what is shown now (compact card, layout or the free rect within the workspace)
@@ -1754,7 +1812,8 @@ wm.workspace, wm.layer                // #workspace and #windows (overview: poin
 wm.menu.window() → Item[]             // the Window menu (layout items, tile both, close, close all, Overview if
                                       // the overview service exists, next window, window list as radios)
 wm.menu.app(win) → Item[]             // the kind's menu(win) items + "Quit <app>" — P2 prepends "Copy link" etc.
-wm.menu.layout(win) → Item[]          // minimise, zoom, left half, right half (title-bar context menu)
+wm.menu.layout(win) → Item[]          // minimise, zoom, move and resize (service arrange), left half, right half
+                                      // (title-bar context menu)
 ```
 
 How P1/P2/P3 attach:
@@ -1765,12 +1824,15 @@ How P1/P2/P3 attach:
   tile-both (`wm.focus(owner)` + `tileBoth()`, disabled with fewer than two arrangeable windows); glyphs
   `tile-max/left/right/both`; `config.wm.tileMenu` (`false` switches it off); Esc closes it (focus back to
   the zoom button); closes on `'popovers:close'`.
+- **arrange** (P1, service `arrange`): "Move …" and "Resize …" of `wm.menu.layout(win)`; `rectOf()`, `rect()`,
+  `area()`, `setLayout()`, `animate()`, `show()`; a bar above the dock (`.arrange`) with arrow keys, direction
+  buttons, Cancel and Done; announces position and size; closes on `'popovers:close'`.
 - **overview** (P1, service `overview`): `list()`, `rectOf()`, `area()`, `animate()`, `show()`, `active()`,
   `layer`; sets `--xs` and `transform` on `win.el`; announces `wm.overviewHint` (plural); emits
   `'popovers:close'` before opening; handles window `blur` deferred (§10); `config.overview`.
 - **session** (P1, service `session`): listens to `window:open/close/focus/change/minimize`, saves
   `{ id, rect, layout, min, url: locationOf, state: serialize }` **in `wm.stack()` order** (bottom → top; not
-  for `app.transient`); restores bottom-up, synchronously on `'desk:ready'` (§3), with
+  for `app.transient` or `app.private`); restores bottom-up, synchronously on `'desk:ready'` (§3), with
   `open(app, { url: acceptUrl(app, url, 'session'), state, restore: true })`, `rect()`, `setLayout(…, { quiet: true })`,
   `minimize(win, { animate: false })`, `relayout()`, `show()`/`focusTop()`; `config.session`.
 - **dock** (P2): `tileFor(appId)` (minimise target), running indicators from `window:open/close/minimize`,
@@ -1943,15 +2005,19 @@ logo, mark or icon.
 | `npm run browsers` | downloads the headless Chromium that `playwright-core` drives (`check:browser`, `icons:pwa`) — install scripts are off (`.npmrc`), so this is a separate step |
 | `npm run icons:pwa` (`node tools/build-pwa-icons.mjs`) | renders the PNG app icons (`assets/icons/icon-*.png`, `maskable-*.png`, `apple-touch-icon.png`) from `favicon.svg` / `maskable.svg` in headless Chromium; run after changing either SVG and commit the PNGs |
 | `npm run i18n:check [-- <lang>…]` | compare locales with `en`; warns about plural categories a language lacks |
-| `npm run validate` / `npm run validate:strict` (`node tools/validate-manifest.mjs [--manifest …] [--config …] [--strict] [--quiet] [--json]`) | checks `site/apps.js` against the config before it goes online: ids, kinds and the modules they need, references (aliases, overrides, menus, `site.legal`, `notify.app`, `vault.collection`, …), collections, urls (local files exist), icons (Tabler subset, custom glyphs, the site icon sets of `config.iconSets` — the set files themselves are checked too: format, ids, reserved prefixes, definitions against the allowlist, size, location; every pair of `config.iconReplace`: key and target known), tints, language maps for every configured language, the fortunes and feeds; exit 0 / 1 (errors, or warnings with `--strict`) / 2 (not loadable) |
+| `npm run validate` / `npm run validate:strict` (`node tools/validate-manifest.mjs [--manifest …] [--config …] [--strict] [--quiet] [--json]`) | checks `site/apps.js` against the config before it goes online: ids, kinds and the modules they need, references (aliases, overrides, menus, `site.legal`, `notify.app`, `vault.collection`, …), collections, urls (local files exist), icons (Tabler subset, custom glyphs, the site icon sets of `config.iconSets` — the set files themselves are checked too: format, ids, reserved prefixes, definitions against the allowlist, size, location; every pair of `config.iconReplace`: key and target known), tints, language maps for every configured language, the fortunes and feeds; and the config itself: the files of `modules` and `apps` (missing, script error, another id → errors), keys that are not in `DEFAULTS` (a site module's `configKey` and names its code mentions are known; maps with names of the site's own are not checked), languages without a folder in `locales/`, `holidays.region`, `wallpaper.default` and the picture files, `dock.pins`, `site.routes` (warnings); exit 0 / 1 (errors, or warnings with `--strict`) / 2 (not loadable, or an unknown option) |
 | `npm run seal` (`node tools/seal-vault.mjs --in <json> [--out <dir>] [--keep \| --prune]`, `--list`, `--new-salt`) | seals private bookmarks for the vault (P7). **The plain-text JSON must lie outside the project and the web root** (the tool refuses it below `site/`, in the output folder and below the web root that folder belongs to); see `site/vault/README.md`. Vault icons may come from a site icon set (`config.iconSets`, read below the web root of the output folder — the project by default). |
 | `npm run check:browser` (`node tools/browser-check.mjs [--path p] [--lang de-DE] [--base /desk/] [--mobile] [--scenario f.mjs] [--site-config c.js [--keep-sw]] [--route path=file …] [--no-sw] [--screenshot s.png] [--size WxH] [--wait ms] [--serve-args=value]`) | headless Chromium (playwright-core, devDependency) against `tools/serve.mjs` with the production headers: fails on console errors, page errors, CSP violations and failed requests; a scenario module (`export default async ({ page, desk, log, assert }) => …`; `desk(fn, …args)` runs `fn(window.JPKDesk, …args)` in the page) drives the desktop and declares the failures it provokes on purpose with **`export const expect = { http: [RegExp \| { status, url: RegExp }], console: [RegExp] }`** — matching events are listed as expected instead of failing the run. `--site-config` swaps `site/config.js` through `page.route()`, which a service worker bypasses, so it blocks service workers (`--keep-sw` keeps them and warns when one controls the page; `--no-sw` blocks them without a config). Every option also takes `--name=value`; `--serve-args` passes options to `serve.mjs` even when they start with `--` (`--serve-args="--connect https://… --wasm"`). `--route path=file` (repeatable) serves a local file at `<base><path>` through `page.route()` before the first navigation — e.g. a site module that is not in the tree; like `--site-config` it blocks service workers unless `--keep-sw`. Run checks one at a time on small machines (`flock <lock> node tools/browser-check.mjs …`) |
 | `npm test` | `node --test "tests/*.test.mjs"` (Node ≥ 24, `engines`): i18n (chain, plurals, placeholders, number grouping, keys, L, detection, formatters), store (prefix, failure modes, validators), registry + router (overrides, kind check, tab fallback, acceptPath (sub-folder install, start pages outside the root, absolute scopes, reserved folders, case variants, dot/encoded segments)), config merge/validation, module loader (hooks, withdrawal after a failed setup), dom guards, version sync (package.json = `VERSION`), token sync, the source hygiene test (`tests/hygiene.test.mjs`: no bidirectional-control or zero-width characters in `src/`, `locales/`, `tests/`, `site/`, `tools/`, `index.html`, `sw.js` — write them as `\u` escapes), and one test file per package (`tests/p<NN>-*.test.mjs`: pure functions, the service worker in `node:vm`, the server snippets against §5) |
 
+`tests/browser/*.mjs` are scenarios for `tools/browser-check.mjs`, not part of `npm test`: `smoke.mjs` opens
+and closes every app (not links, and not pages or web apps whose address lies outside the installation folder). CI runs each of them at desktop size and `smoke.mjs` at phone size too.
+
 Tests import the pure factories (`createI18n`, `createStore`, `createRegistry`, `createRouter`,
 `buildConfig`, `orderByRequires`); every core module is importable in Node (browser access guarded).
 Module loader tests load descriptors from `data:` URLs (`{ id, src: 'data:text/javascript,…' }`).
-The version lives in `package.json` and `src/core/env.js` (`VERSION`); `tests/version.test.mjs` keeps them equal.
+The version lives in `package.json`, `src/core/env.js` (`VERSION`) and `sw.js` (`VERSION`);
+`tests/version.test.mjs` keeps the first two equal, `tests/p12-sw.test.mjs` the third.
 
 ## 23. Deviations and decisions
 

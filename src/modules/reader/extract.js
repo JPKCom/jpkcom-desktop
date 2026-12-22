@@ -36,7 +36,7 @@
 
 import { h } from '../../core/dom.js';
 import { firstMatch, matchRule, cleanTitle, cleanLang, demotedLevel, DEFAULT_RULE } from './util.js';
-import { sanitizeTree, STYLE_MARK } from './sanitize.js';
+import { sanitizeTree, moveChildren, unwrap, STYLE_MARK } from './sanitize.js';
 import { parseInert } from './parse.js';
 import { parseColor, formatColor, guardPair, tintPair, CODE_SURFACE } from './styles.js';
 
@@ -59,7 +59,7 @@ function copyInline(doc, from, tag, skip) {
 	}
 	for (const x of el.querySelectorAll('svg, img, picture')) x.remove();
 	for (const br of el.querySelectorAll('br')) br.replaceWith(' ');
-	for (const a of el.querySelectorAll('a')) a.replaceWith(...a.childNodes);
+	for (const a of el.querySelectorAll('a')) unwrap(a);
 	return el;
 }
 
@@ -73,7 +73,7 @@ function demoteHeadings(doc, root) {
 		const to = doc.createElement(`h${demotedLevel(n)}`);
 		for (const a of el.attributes) to.setAttribute(a.name, a.value);
 		to.classList.add(`reader-h${n}`);
-		to.append(...el.childNodes);
+		moveChildren(el, to);
 		el.replaceWith(to);
 	}
 }
@@ -181,8 +181,8 @@ export function extract(html, pageUrl, { rules, separator, prefix, origin, resol
 	/* The content region itself, cleaned inside a container (so <body> or <main> as
 	   the region is handled like any other element) */
 	const box = doc.createElement('div');
-	const region = content === doc.body || content === doc.documentElement ? content.childNodes : [content];
-	box.append(...region);
+	if (content === doc.body || content === doc.documentElement) moveChildren(content, box);
+	else box.append(content);
 	sanitizeTree(box, ctx);
 	if (leadEl && box.contains(leadEl)) leadEl.classList.add('reader-lead');
 	/* A lead from outside whose heading is inside the content: right under that heading */

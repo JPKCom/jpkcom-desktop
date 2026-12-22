@@ -271,6 +271,9 @@ tints are `--t-<id>`; `tile()` sets `--tint: var(--t-<id>)` on the tile.
 | `--wc-glyph-size` | `8px` | same | `9px` | `wm/wm.css` |
 | `--wc-off` | `rgb(255 255 255 / 0.2)` | `rgb(0 0 0 / 0.18)` | same | `wm/wm.css` |
 
+`--wc-box-w` and `--wc-box-h` space the dots; however small they are, every button reacts to at least
+24 × 24 px (`wm.css` fills up what the box lacks).
+
 ### App tiles
 
 | Token | Default | Used in |

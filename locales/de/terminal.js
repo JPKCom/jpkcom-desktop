@@ -46,6 +46,7 @@ export default {
 	manMore: 'Ganze Dokumentation:',
 	files: 'Dateien: {files}',
 	noFiles: 'Diese Website bietet keine Dateien zum Ausgeben an.',
+	cutShort: 'Der Text geht weiter; der Rest wird hier nicht gezeigt.',
 	catUsage: 'cat <datei> — zum Beispiel: cat {example}',
 
 	sudo: '{user} ist nicht in der sudoers-Datei. Dieser Vorfall wird gemeldet.',

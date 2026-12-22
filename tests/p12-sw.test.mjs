@@ -1218,7 +1218,11 @@ function heldTimer() {
 
 /** Resolves true when p settles within ms (real time), else false — an event whose waitUntil waits for the
     held 30 s timer never settles */
-const settlesWithin = (p, ms = 500) => Promise.race([Promise.resolve(p).then(() => true, () => true), new Promise(ok => setTimeout(ok, ms, false))]);
+const settlesWithin = (p, ms = 500) => {
+	let timer = null;
+	return Promise.race([Promise.resolve(p).then(() => true, () => true), new Promise(ok => { timer = setTimeout(ok, ms, false); })])
+		.finally(() => clearTimeout(timer));
+};
 /** Lets the worker's pending cache operations finish */
 const flush = () => new Promise(ok => setTimeout(ok, 10));
 
@@ -1461,11 +1465,35 @@ test('legacyMatcher and SCHEME of sw.js and src/core/config.js agree', () => {
 
 /* ---------- A newer worker: the check ends at once, the legacy sweeps stop (a rollback to an earlier worker) ---------- */
 
+/** A clock for loadSW({ timer, clear }) that only advance(ms) moves: what settles while it stands waits for
+    no timer of the worker — however slow or busy the machine is */
+function handClock() {
+	const timers = new Map();
+	let now = 0;
+	let last = 0;
+	return {
+		timer: (fn, ms = 0, ...args) => {
+			timers.set(++last, { at: now + ms, run: () => fn(...args) });
+			return last;
+		},
+		clear: id => { timers.delete(id); },
+		advance(ms) {
+			now += ms;
+			for (const [id, t] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
+				if (t.at <= now && timers.delete(id)) t.run();
+			}
+		}
+	};
+}
+
+/* For a promise that needs no timer (a hand clock stands still): real time is only the way out of a failed test */
+const settles = p => settlesWithin(p, 10000);
+
 /** A worker after its install whose next check finds a change and crawls into '-next'; crawl.started turns
-    true when the check opens '-next', crawl.fetched lists the requests from then on */
-async function crawlingWorker() {
+    true when the check opens '-next', crawl.fetched lists the requests from then on. clock: its timers */
+async function crawlingWorker(clock = {}) {
 	const files = { ...MINI };
-	const sw = loadSW({ files });
+	const sw = loadSW({ files, ...clock });
 	await sw.install();
 	files['/desk/src/core/api.js'] = "export const x = 2; const later = () => import('./lazy.js');";
 	const names = sw.run('NAMES');
@@ -1483,13 +1511,15 @@ async function crawlingWorker() {
 	return { sw, names, crawl, check: () => sw.run('checkForUpdate')(sw.run('CONFIG'), names) };
 }
 
-/** A fetch that never answers on its own (a server that hangs): only an abort of its signal ends it */
-const hangingFetch = (sw, when, count = { n: 0 }) => {
+/** A fetch that never answers on its own (a server that hangs): only an abort of its signal ends it. It
+    keeps its requests, as a real fetch does: the signal of a Request that was garbage collected never aborts */
+const hangingFetch = (sw, when, count = { n: 0, requests: [] }) => {
 	const fetch = sw.sandbox.fetch;
 	sw.sandbox.fetch = (input, init) => {
 		const r = input instanceof Request ? input : new Request(input, init);
 		if (!when()) return fetch(input, init);
 		count.n++;
+		count.requests.push(r);
 		return new Promise((_, fail) => r.signal.addEventListener('abort', () => fail(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true }));
 	};
 	return count;
@@ -1520,42 +1550,47 @@ test('update check: a newer worker during the crawl ends it after the level in f
 
 test('update check: a newer worker aborts the requests in flight — the check ends at once, not after their timeout', async () => {
 	/* updatefound: at once */
-	let w = await crawlingWorker();
+	let clock = handClock();
+	let w = await crawlingWorker(clock);
 	let count = hangingFetch(w.sw, () => w.crawl.started);
 	let running = w.check();
 	while (!count.n) await flush();
 	w.sw.sandbox.registration.installing = { state: 'installing' };
 	w.sw.regEvent('updatefound');
-	assert.ok(await settlesWithin(running, 100), 'ended at once (the requests would wait INSTALL_TIMEOUT_MS)');
+	assert.ok(await settles(running), 'ended at once (the requests would wait INSTALL_TIMEOUT_MS)');
 	assert.equal(await running, false);
 	assert.equal(await w.sw.caches.has(w.names.next), false);
 	assert.deepEqual(w.sw.state.messages, []);
 
 	/* no updatefound reaches the worker (other engines): the watch sees the newer worker within CHECK_WATCH_MS */
-	w = await crawlingWorker();
+	clock = handClock();
+	w = await crawlingWorker(clock);
 	assert.equal(w.sw.run('CHECK_WATCH_MS'), 250);
 	count = hangingFetch(w.sw, () => w.crawl.started);
 	running = w.check();
 	while (!count.n) await flush();
 	w.sw.sandbox.registration.waiting = { state: 'installed' };
-	assert.ok(await settlesWithin(running, 1000), 'ended by the watch');
+	clock.advance(249);
+	assert.equal(await settlesWithin(running, 20), false, 'nobody looked yet');
+	clock.advance(1);
+	assert.ok(await settles(running), 'ended by the watch');
 	assert.equal(await running, false);
 	assert.equal(await w.sw.caches.has(w.names.next), false);
 
 	/* the compare is cut short the same way */
-	const sw = loadSW({ files: { ...MINI } });
+	const sw = loadSW({ files: { ...MINI }, ...handClock() });
 	await sw.install();
 	count = hangingFetch(sw, () => true);
 	running = sw.run('checkForUpdate')(sw.run('CONFIG'), sw.run('NAMES'));
 	while (!count.n) await flush();
 	sw.sandbox.registration.installing = { state: 'installing' };
 	sw.regEvent('updatefound');
-	assert.ok(await settlesWithin(running, 100), 'the compare ended at once');
+	assert.ok(await settles(running), 'the compare ended at once');
 	assert.equal(await running, false);
 });
 
 test('update check: a newer worker ends the start-up delay early (the delay would hold it CHECK_DELAY_MS)', async () => {
-	const sw = loadSW({ files: MINI });
+	const sw = loadSW({ files: MINI, ...handClock() });
 	await sw.install();
 	const before = sw.state.fetched.length;
 	const start = sw.fetchEvent(nav('/desk/'), { preload: basic(MINI['/desk/'], { type: 'text/html' }) });
@@ -1563,7 +1598,7 @@ test('update check: a newer worker ends the start-up delay early (the delay woul
 	assert.notEqual(sw.run('checking'), null, 'the check waits for its delay');
 	sw.sandbox.registration.waiting = { state: 'installed' };
 	sw.regEvent('updatefound');
-	assert.ok(await settlesWithin(start, 500), 'the start\'s event ended long before CHECK_DELAY_MS');
+	assert.ok(await settles(start), 'the start\'s event ended before CHECK_DELAY_MS');
 	assert.equal(sw.run('checking'), null);
 	assert.equal(sw.state.fetched.length, before, 'nothing compared');
 });
@@ -1686,15 +1721,15 @@ function endless(type, signal = null) {
 }
 
 /** sw.js after its install, a check started with fresh (the navigation preload answer) and, once it waits,
-    a newer worker that starts installing (updatefound) → whether the check settled within 100 ms, its result */
+    a newer worker that starts installing (updatefound) → whether the check settled at once, its result */
 async function newerWorkerDuring(fresh) {
-	const sw = loadSW({ files: { ...MINI } });
+	const sw = loadSW({ files: { ...MINI }, ...handClock() });
 	await sw.install();
 	const running = sw.run('checkForUpdate')(sw.run('CONFIG'), sw.run('NAMES'), fresh);
 	await flush();
 	sw.sandbox.registration.installing = { state: 'installing' };
 	sw.regEvent('updatefound');
-	const settled = await settlesWithin(running, 100);
+	const settled = await settles(running);
 	return { sw, settled, result: settled ? await running : undefined };
 }
 
@@ -1722,7 +1757,7 @@ test('update check: a newer worker also ends the wait for the navigation preload
 
 test('update check: a newer worker ends a body still arriving — in the compare and in the crawl', async () => {
 	/* the compare: the headers of a code file are there, its body is not (the server sends slowly) */
-	const sw = loadSW({ files: { ...MINI } });
+	const sw = loadSW({ files: { ...MINI }, ...handClock() });
 	await sw.install();
 	const fetch = sw.sandbox.fetch;
 	const bodies = [];
@@ -1738,26 +1773,26 @@ test('update check: a newer worker ends a body still arriving — in the compare
 	await flush();
 	sw.sandbox.registration.installing = { state: 'installing' };
 	sw.regEvent('updatefound');
-	assert.ok(await settlesWithin(running, 100), 'the compare ended at once');
+	assert.ok(await settles(running), 'the compare ended at once');
 	assert.equal(await running, false);
 	assert.ok(bodies[0].cancelled, 'its body is cancelled');
 
 	/* the crawl: a file's body is still arriving — the abort reaches its request (a browser then errors the body) */
-	const w = await crawlingWorker();
+	const w = await crawlingWorker(handClock());
 	const crawlFetch = w.sw.sandbox.fetch;
-	let slowOnes = 0;
+	const slowOnes = [];   // the requests: kept for their signals, see hangingFetch()
 	w.sw.sandbox.fetch = async (input, init) => {
 		const r = input instanceof Request ? input : new Request(input, init);
 		if (!w.crawl.started || !r.url.endsWith('/src/boot/main.js')) return crawlFetch(input, init);
-		slowOnes++;
+		slowOnes.push(r);
 		return endless('text/javascript', r.signal).res;
 	};
 	const crawling = w.check();
-	while (!slowOnes) await flush();
+	while (!slowOnes.length) await flush();
 	await flush();
 	w.sw.sandbox.registration.installing = { state: 'installing' };
 	w.sw.regEvent('updatefound');
-	assert.ok(await settlesWithin(crawling, 100), 'the crawl ended at once');
+	assert.ok(await settles(crawling), 'the crawl ended at once');
 	assert.equal(await crawling, false);
 	assert.equal(await w.sw.caches.has(w.names.next), false);
 	assert.deepEqual(w.sw.state.messages, []);
@@ -2567,4 +2602,279 @@ test('install: a copy left by an installation that was cut off does not let the 
 	await assert.rejects(b.install());
 	assert.equal(b.state.skipped, false);
 	assert.equal((await a.caches.open(shell)).map.size, size);
+});
+
+/* ---------- Many languages, files that never answer, a broken Cache Storage ---------- */
+
+test('install: the locale files of every language come along, however many languages the site offers', async () => {
+	/* 26 × 8 codes with five files each: more than MAX_FILES of them */
+	const letters = 'abcdefghijklmnopqrstuvwxyz';
+	const languages = [...letters].flatMap(a => [...letters.slice(0, 8)].map(b => a + b));
+	const config = CONFIG({ languages: ['en', ...languages], modules: [], apps: ['notes'] });
+	const files = { ...MINI, '/desk/site/config.js': config };
+	for (const code of languages) for (const ns of ['_meta', 'core', 'notes', 'wm', 'shell']) files[`/desk/locales/${code}/${ns}.js`] = '';
+	const sw = loadSW({ files, config });
+	assert.ok(languages.length * 5 > sw.run('MAX_FILES'));
+	const warned = [];
+	sw.sandbox.console.warn = (...a) => warned.push(a.join(' '));
+	await sw.install();
+	const shell = await sw.caches.open(sw.run('NAMES.shell'));
+	const lost = languages.flatMap(code => ['_meta', 'core', 'notes', 'wm', 'shell'].map(ns => `${ORIGIN}/desk/locales/${code}/${ns}.js`)).filter(u => !shell.map.has(u));
+	assert.deepEqual(lost, []);
+	assert.deepEqual(warned, []);
+	assert.equal(await sw.run('incomplete')(shell), false);
+});
+
+test('install: more than MAX_FILES files behind the references are left out with a warning that counts them', async () => {
+	const files = { ...MINI };
+	const sw = loadSW({ files });
+	const max = sw.run('MAX_FILES');
+	files['/desk/src/core/api.js'] = Array.from({ length: max }, (_, i) => `import './gen/f${i}.js';`).join('\n');
+	for (let i = 0; i < max; i++) files[`/desk/src/core/gen/f${i}.js`] = '';
+	const warned = [];
+	sw.sandbox.console.warn = (...a) => warned.push(a.join(' '));
+	await sw.install();
+	const shell = await sw.caches.open(sw.run('NAMES.shell'));
+	const gone = Array.from({ length: max }, (_, i) => `${ORIGIN}/desk/src/core/gen/f${i}.js`).filter(u => !shell.map.has(u)).length;
+	assert.ok(gone > 0);
+	assert.equal(warned.length, 1, warned.join('\n'));
+	assert.match(warned[0], new RegExp(`\\b${gone} files\\b`));
+	assert.ok(shell.map.has(`${ORIGIN}/desk/locales/en/core.js`), 'the languages have their own allowance');
+});
+
+const NEW_APPS = 'export default { apps: [] };';
+const fails = (sw, part) => beforeFetch(sw, url => { if (url.endsWith(part)) throw new TypeError('Failed to fetch'); });
+
+test('update check: a picture that never answers does not hold an update back — a copy the shell has stays', async () => {
+	/* never there: 503, or no answer at all (a content filter) */
+	for (const how of ['503', 'network']) {
+		const files = { ...MINI };
+		if (how === '503') files['/desk/assets/icons/apple-touch-icon.png'] = { body: 'busy', status: 503 };
+		const sw = loadSW({ files });
+		if (how === 'network') fails(sw, '/apple-touch-icon.png');
+		await sw.install();
+		const names = sw.run('NAMES');
+		files['/desk/site/apps.js'] = NEW_APPS;
+		assert.equal(await sw.run('checkForUpdate')(sw.run('CONFIG'), names), true, how);
+		assert.equal(sw.state.messages.length, 1);
+		sw.run('lastCheck = Date.now()');
+		await sw.fetchEvent(nav('/desk/'));
+		assert.equal(await feedText(sw, `${ORIGIN}/desk/site/apps.js`), NEW_APPS, how);
+	}
+	/* in the copy, and failing since */
+	for (const how of ['503', 'network']) {
+		const files = { ...MINI };
+		const sw = loadSW({ files });
+		await sw.install();
+		if (how === '503') files['/desk/assets/icons/favicon.svg'] = { body: 'busy', status: 503 };
+		else fails(sw, '/favicon.svg');
+		files['/desk/site/apps.js'] = NEW_APPS;
+		assert.equal(await sw.run('checkForUpdate')(sw.run('CONFIG'), sw.run('NAMES')), true, how);
+		sw.run('lastCheck = Date.now()');
+		await sw.fetchEvent(nav('/desk/'));
+		assert.equal(await feedText(sw, `${ORIGIN}/desk/site/apps.js`), NEW_APPS);
+		assert.equal(await feedText(sw, `${ORIGIN}/desk/assets/icons/favicon.svg`), '<svg/>', 'the old picture stays');
+	}
+});
+
+test('update check: a code file the copy never had does not hold an update back; one it has, or a new one, does', async () => {
+	const LAZY = '/desk/src/core/lazy.js';
+	const files = { ...MINI, [LAZY]: { body: 'busy', status: 503 } };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	const check = () => sw.run('checkForUpdate')(sw.run('CONFIG'), names);
+	const start = async () => {
+		sw.run('lastCheck = Date.now()');
+		await sw.fetchEvent(nav('/desk/'));
+	};
+	const shell = await sw.caches.open(names.shell);
+	files['/desk/site/apps.js'] = NEW_APPS;
+	assert.equal(await check(), true, 'the copy in use lacks it as well');
+	await start();
+	assert.equal(await feedText(sw, `${ORIGIN}/desk/site/apps.js`), NEW_APPS);
+	assert.equal(await shell.match(`${ORIGIN}${LAZY}`), undefined);
+	assert.equal(await sw.run('incomplete')(shell), true, 'still no complete copy');
+
+	/* a new version names another file that does not answer: the old, working copy stays, however often */
+	files['/desk/src/core/api.js'] = "export const x = 2; import './new.js'; const later = () => import('./lazy.js');";
+	files['/desk/src/core/new.js'] = { body: 'busy', status: 503 };
+	for (let i = 0; i < 3; i++) assert.equal(await check(), false, `check ${i + 1}`);
+	assert.equal(await sw.caches.has(names.next), false);
+	files['/desk/src/core/new.js'] = 'export {};';
+	assert.equal(await check(), true);
+	await start();
+	assert.ok(await shell.match(`${ORIGIN}/desk/src/core/new.js`));
+
+	/* a page got the missing file meanwhile: from now on it is part of the copy, and an update without it would mix versions */
+	files[LAZY] = 'export const v = 1;';
+	await sw.fetchEvent(req(LAZY, { destination: 'script' }));
+	assert.ok(await shell.match(`${ORIGIN}${LAZY}`));
+	files[LAZY] = { body: 'busy', status: 503 };
+	files['/desk/site/apps.js'] = 'export default {};';
+	assert.equal(await check(), false);
+	assert.equal(sw.state.messages.length, 2);
+});
+
+test('update check: while a file still does not answer it alone is asked for, not the whole crawl; its answer completes the copy', async () => {
+	const LAZY = '/desk/src/core/lazy.js';
+	const files = { ...MINI, [LAZY]: { body: 'busy', status: 503 } };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	const shell = await sw.caches.open(names.shell);
+	const code = [...shell.map.keys()].filter(k => !k.includes('sw.js?')).length;
+	const check = () => sw.run('checkForUpdate')(sw.run('CONFIG'), names);
+	const before = sw.state.fetched.length;
+	assert.equal(await check(), false);
+	assert.equal(sw.state.fetched.length - before, code + 1, 'the compare and one request for the file');
+	files[LAZY] = '';
+	assert.equal(await check(), false);
+	assert.ok(await shell.match(`${ORIGIN}${LAZY}`));
+	assert.equal(await sw.run('incomplete')(shell), false);
+	assert.equal(await shell.match(sw.run('MISSING()')), undefined);
+	assert.deepEqual(sw.state.messages, []);
+});
+
+test('update check: a data file that never answers starts no crawl either; its answer brings it into the copy', async () => {
+	const files = { ...MINI, [FEED]: { body: 'busy', status: 503 } };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	const shell = await sw.caches.open(names.shell);
+	const code = [...shell.map.keys()].filter(k => !k.includes('sw.js?')).length;
+	const check = () => sw.run('checkForUpdate')(sw.run('CONFIG'), names);
+	for (let i = 0; i < 2; i++) {
+		const before = sw.state.fetched.length;
+		assert.equal(await check(), false);
+		assert.equal(sw.state.fetched.length - before, code + 1, 'the compare and one request for the feed');
+	}
+	files[FEED] = '[1]';
+	assert.equal(await check(), false);
+	assert.equal(await feedText(sw, FEED_URL), '[1]');
+	assert.equal(await sw.run('incomplete')(shell), false);
+	/* and it never stands in the way of a worker that installs next to this copy */
+	assert.equal((await sw.run('inTheWay')([FEED_URL], [shell], sw.run('CONFIG'))).length, 0);
+	assert.deepEqual(sw.state.messages, []);
+});
+
+test('update check: of several files that did not answer, the one that is back joins the copy — the others no longer start a crawl', async () => {
+	const LAZY = '/desk/src/core/lazy.js';
+	const MODEL = '/desk/src/apps/notes/model.js';
+	/* the one that stays away: a picture, code, or a file the copy holds from before */
+	for (const [away, held] of [['/desk/assets/icons/apple-touch-icon.png', false], [MODEL, false], [MODEL, true]]) {
+		const files = { ...MINI, [LAZY]: { body: 'busy', status: 503 } };
+		const down = { body: 'busy', status: 503 };
+		const old = files[away];
+		if (!held) files[away] = down;
+		const sw = loadSW({ files });
+		await sw.install();
+		const names = sw.run('NAMES');
+		const shell = await sw.caches.open(names.shell);
+		const check = () => sw.run('checkForUpdate')(sw.run('CONFIG'), names);
+		files[away] = down;
+		files[LAZY] = 'export const back = 1;';
+		assert.equal(await check(), false, away);
+		assert.equal(await feedText(sw, `${ORIGIN}${LAZY}`), 'export const back = 1;', away);
+		assert.equal(await sw.caches.has(names.next), false);
+		assert.deepEqual([...await sw.run('readList')(await shell.match(sw.run('MISSING()')))], [`${ORIGIN}${away}`], away);
+		assert.equal(await sw.run('incomplete')(shell), true, 'not complete yet');
+		const code = [...shell.map.keys()].filter(k => !k.includes('sw.js?')).length;
+		const before = sw.state.fetched.length;
+		assert.equal(await check(), false);
+		assert.equal(sw.state.fetched.length - before, code + 1, `${away}: no crawl`);
+		if (held) assert.equal(await feedText(sw, `${ORIGIN}${away}`), old, 'the copy it had stays');
+		files[away] = old ?? 'x';
+		assert.equal(await check(), false);
+		assert.equal(await sw.run('incomplete')(shell), false, `${away}: complete`);
+		assert.deepEqual(sw.state.messages, []);
+	}
+});
+
+test('update check: a repair that could not reach every file remembers what it did not ask for — it holds no update back later', async () => {
+	const LAZY = '/desk/src/core/lazy.js';
+	const MODEL = '/desk/src/apps/notes/model.js';
+	const down = { body: 'busy', status: 503 };
+	const files = { ...MINI, [LAZY]: down, [MODEL]: down };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	const shell = await sw.caches.open(names.shell);
+	const check = () => sw.run('checkForUpdate')(sw.run('CONFIG'), names);
+	/* model.js is back, so a repair starts; the file that names lazy.js fails during it */
+	files[MODEL] = 'export const back = 1;';
+	const api = files['/desk/src/core/api.js'];
+	let asked = 0;
+	beforeFetch(sw, url => { if (url.endsWith(LAZY) && !asked++) files['/desk/src/core/api.js'] = down; });
+	assert.equal(await check(), false);
+	assert.equal(await feedText(sw, `${ORIGIN}${MODEL}`), 'export const back = 1;');
+	assert.ok((await sw.run('readList')(await shell.match(sw.run('MISSING()')))).includes(`${ORIGIN}${LAZY}`), 'still on the list');
+	files['/desk/src/core/api.js'] = api;
+	files['/desk/site/apps.js'] = 'export default { apps: [] };';
+	assert.equal(await check(), true, 'the update is not held back by a file the copy never had');
+	assert.equal(await sw.caches.has(names.next), true);
+});
+
+test('update check: a repair that finds new code and misses a file the copy holds keeps nothing', async () => {
+	const LAZY = '/desk/src/core/lazy.js';
+	const files = { ...MINI, [LAZY]: { body: 'busy', status: 503 } };
+	const sw = loadSW({ files });
+	await sw.install();
+	const names = sw.run('NAMES');
+	files[LAZY] = 'export const back = 1;';
+	/* the deployment happens between the compare and the crawl */
+	let asked = 0;
+	beforeFetch(sw, url => {
+		if (!url.endsWith(LAZY) || ++asked > 1) return;
+		files['/desk/src/boot/main.js'] = "import { x } from '../core/api.js'; // v2";
+		files['/desk/src/core/api.js'] = { body: 'busy', status: 503 };
+	});
+	assert.equal(await sw.run('checkForUpdate')(sw.run('CONFIG'), names), false);
+	assert.equal(await sw.caches.has(names.next), false);
+	assert.equal(await (await sw.caches.open(names.shell)).match(`${ORIGIN}${LAZY}`), undefined, 'nothing of the new version next to the old one');
+	assert.doesNotMatch(await feedText(sw, `${ORIGIN}/desk/src/boot/main.js`), /v2/);
+	assert.deepEqual(sw.state.messages, []);
+});
+
+test('install: an update goes in without a file the old copy lacks too, or without a picture', async () => {
+	/* the old copy never got lazy.js */
+	const files = { ...MINI, '/desk/site/config.js': CONFIG({ apps: ['notes'] }) };
+	const a = loadSW({ files });
+	fails(a, '/src/core/lazy.js');
+	await a.install();
+	await a.activate();
+	files['/desk/site/config.js'] = CONFIG({ apps: ['notes'], languages: ['en'] });
+	const b = loadSW({ files });
+	b.sandbox.caches = a.caches;
+	b.sandbox.registration.active = { state: 'activated' };
+	fails(b, '/src/core/lazy.js');
+	await b.install();
+	await b.activate();
+	assert.deepEqual(await a.caches.keys(), [b.run('NAMES.shell')]);
+	/* a picture fails, everything else is there */
+	const w = await newNameSuccessor();
+	const c = w.successor();
+	fails(c, '/favicon.svg');
+	await c.install();
+	assert.ok(c.state.skipped);
+});
+
+test('a Cache Storage that fails is no copy: the network answers the start, the code and slow data', async () => {
+	const files = { ...MINI, [FEED]: '[1]' };
+	const sw = loadSW({ files, config: CONFIG({ offline: { timeoutMs: 500 } }) });
+	await sw.install();
+	for (const f of ['open', 'has', 'keys', 'match']) sw.caches[f] = async () => { throw new Error('UnknownError: Internal error.'); };
+	sw.run('lastCheck = Date.now()');
+	const text = async r => (assert.equal(r.error ?? null, null), r.response.text());
+	assert.equal(await text(await sw.fetchEvent(nav('/desk/'))), MINI['/desk/']);
+	assert.equal(await text(await sw.fetchEvent(req('/desk/src/boot/main.js', { destination: 'script' }))), MINI['/desk/src/boot/main.js']);
+	sw.state.delay = 700;
+	assert.equal(await text(await sw.fetchEvent(req(FEED))), '[1]', 'later than timeoutMs: the answer all the same');
+	sw.state.delay = 0;
+	/* offline the error is the network's, not the cache's */
+	sw.state.online = false;
+	for (const r of [nav('/desk/'), req(FEED), nav('/desk/other/', 'iframe')]) {
+		const { error } = await sw.fetchEvent(r);
+		assert.match(String(error), /Failed to fetch/, r.url);
+	}
 });

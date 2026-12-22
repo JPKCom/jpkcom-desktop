@@ -26,6 +26,7 @@ export default {
 	augsburgPeace: 'Augsburg Peace Festival',
 	assumption: 'Assumption Day',
 	germanUnity: 'German Unity Day',
+	reformationDay: 'Reformation Day',
 	allSaints: 'All Saints’ Day',
 	christmas: 'Christmas Day',
 	boxingDay: 'Boxing Day',

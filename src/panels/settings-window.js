@@ -9,7 +9,7 @@
 
 import Desk from '../core/api.js';
 import { HEX, onAccent, contrast } from './pure.js';
-import { groupState, sameIds, keptPicks, resetPlan } from './pure-window.js';
+import { groupState, sameIds, keptPicks, resetPlan, windowsAfterReset, release } from './pure-window.js';
 import { installService } from './install.js';
 import { download as downloadBackup } from './backup.js';
 import {
@@ -183,6 +183,23 @@ function shownGroups() {
 	return groups;
 }
 
+/* The open windows as the session stores them, for after the restart — null when the reset includes
+   them or windows do not come back at all */
+function windowsToKeep(plan) {
+	if (plan.everything || plan.ids.includes('session') || !Desk.session?.save?.()) return null;
+	const modules = new Set(storage.listKeys().filter(k => plan.ids.includes(k.reset)).map(k => k.module));
+	return windowsAfterReset(store.getJson('session'), id => modules.has(Desk.apps.get(id)?.module));
+}
+
+/* The page stores its (now closed) windows once more when it goes: these listeners come after the
+   session's own and have the last word. Not when the desktop stayed after all (isOff() is false then) */
+function keepWindows(session) {
+	if (!session) return;
+	const write = () => { if (Desk.power?.isOff?.() !== false) store.setJson('session', session); };
+	addEventListener('pagehide', write);
+	document.addEventListener('visibilitychange', () => { if (document.hidden) write(); });
+}
+
 /* Open apps write what they still hold first (closing flushes), then the keys go,
    then the desktop restarts — nothing in memory can write them back */
 async function runReset() {
@@ -195,6 +212,7 @@ async function runReset() {
 		redraw();
 		return;
 	}
+	const windows = windowsToKeep(plan);
 	const wm = Desk.wm;
 	for (const w of wm?.list?.() ?? []) wm.close(w, { force: true });
 	/* Everything also reaches the groups hidden now (their onReset, e.g. a forgotten login) */
@@ -209,6 +227,7 @@ async function runReset() {
 	}
 	picked.clear();
 	resetAsk = false;
+	keepWindows(windows);
 	restart();
 }
 
@@ -318,12 +337,14 @@ function pickSection(id) {
 function renderSettings() {
 	const root = h('div', { class: 'settings' });
 	const titleId = `set-title-${nextUid()}`;
+	let inView = null;   // the section the sidebar last brought into view
 
 	root.redraw = () => {
 		const focused = root.contains(document.activeElement) ? document.activeElement : null;
 		const key = focused?.dataset.key;
 		const keep = key ? `[data-key="${Desk.dom.cssEscape(key)}"]${focused.type === 'radio' ? `[value="${Desk.dom.cssEscape(focused.value)}"]` : ''}` : null;
 		const scroll = root.querySelector('.set-main')?.scrollTop ?? 0;
+		const { scrollLeft = 0, scrollTop = 0 } = root.querySelector('.set-side') ?? {};
 		const list = sections();
 		if (!list.some(s => s.id === section)) section = list[0]?.id ?? 'general';
 		const current = list.find(s => s.id === section);
@@ -343,6 +364,8 @@ function renderSettings() {
 			rowsOf(section));
 		root.replaceChildren(side, main);
 		main.scrollTop = scroll;
+		side.scrollTo(scrollLeft, scrollTop);
+		if (current?.id !== inView) root.reveal();
 
 		/* Keep the keyboard where it was after a change redrew the pane; a new question takes it —
 		   on Cancel, as Desk.dialog.confirm({ danger }) does */
@@ -356,6 +379,18 @@ function renderSettings() {
 		} else if (keep) {
 			(root.querySelector(keep) ?? (key === 'rs-cancel' ? root.querySelector('[data-key="rs-go"]') : null))?.focus({ preventScroll: true });
 		}
+	};
+
+	/* The chosen section into view: on a phone the sidebar is a row that scrolls sideways. By hand:
+	   scrollIntoView() would scroll the desktop as well */
+	root.reveal = () => {
+		const side = root.querySelector('.set-side');
+		const now = side?.querySelector('[aria-current="true"]');
+		if (!now || !root.isConnected) return;
+		inView = section;
+		const [box, b] = [side.getBoundingClientRect(), now.getBoundingClientRect()];
+		const by = (from, to, min, max) => (from < min ? from - min - 8 : to > max ? to - max + 8 : 0);
+		side.scrollBy(by(b.left, b.right, box.left, box.right), by(b.top, b.bottom, box.top, box.bottom));
 	};
 
 	views.add(root);
@@ -373,16 +408,22 @@ function renderSettings() {
 export default {
 	mount(win, body, bar, opts) {
 		pickSection(opts?.section);
-		body.append(renderSettings());
+		const root = renderSettings();
+		body.append(root);
+		/* The window is not on the page yet */
+		requestAnimationFrame(root.reveal);
 	},
 	/* A language switch: rebuilt in the new language (focus comes back through refocus) */
 	relabel(win) {
-		win.body.replaceChildren(renderSettings());
+		const root = renderSettings();
+		win.body.replaceChildren(root);
+		root.reveal();
 	},
 	/* Desk.launch('settings', { section }) on the open window */
 	reopen(win, opts) {
 		if (pickSection(opts?.section)) redraw();
 	},
+	unmount: win => release(views, win),
 	serialize: () => ({ section }),
 	restore(win, state) {
 		if (typeof state?.section === 'string' && SECTION_ID.test(state.section)) {

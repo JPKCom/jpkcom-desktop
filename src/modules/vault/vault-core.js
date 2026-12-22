@@ -348,10 +348,11 @@ export const toCollectionItems = items => items.map(x => ({
 	...(x.desc ? { desc: x.desc } : {})
 }));
 
-/** The collection the vault creates when the site has none of that id (config.vault.collection) */
+/** The collection the vault creates when the site has none of that id (config.vault.collection); private:
+    its Catalog app is in no stored session and never in the dock */
 export const collectionDef = (id, name) => ({
 	id, prefix: DEFAULT_PREFIX, app: id, name, icon: 'ti-bookmarks', tint: 'indigo',
-	itemKind: 'link', allowHttp: true, sort: 'alpha'
+	itemKind: 'link', allowHttp: true, sort: 'alpha', private: true
 });
 
 /**

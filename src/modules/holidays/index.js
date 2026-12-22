@@ -104,7 +104,7 @@ const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
-function calendarSection({ view: v, today }) {
+function calendarSection({ view: v, today, fmtDate = Desk.i18n.fmtDate }) {
 	if (!active() || !validYear(v.y)) return null;
 	const list = yearData(v.y).list.filter(x => x.date.getMonth() === v.m);
 	if (!list.length) return null;
@@ -114,7 +114,7 @@ function calendarSection({ view: v, today }) {
 		h('ul', {}, list.map(x => {
 			const note = noteOf(x);
 			return h('li', { class: sameDay(x.date, today) ? 'is-today' : null },
-				h('time', { datetime: ymd(x.date), text: Desk.i18n.fmtDate(x.date, { day: 'numeric', month: 'short' }) }),
+				h('time', { datetime: ymd(x.date), text: fmtDate(x.date, { day: 'numeric', month: 'short' }) }),
 				h('span', { class: 'cal-hols-name' }, nameOf(x), note ? h('small', { text: note }) : null));
 		})));
 }

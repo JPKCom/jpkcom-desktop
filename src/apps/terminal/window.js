@@ -12,7 +12,7 @@
 
 import Desk from '../../core/api.js';
 import { mod } from '../kit.js';
-import { parse, fold, nearest, completeLine, pushHistory, historyLine, markdownRows } from './lib.js';
+import { parse, fold, nearest, completeLine, pushHistory, historyLine, markdownRows, MAX_ROWS } from './lib.js';
 import { KEY, DNS, ORDER, commands, config, dnsOn, historySize, load, save } from './index.js';
 import coreCommands from './commands/core.js';
 import fsCommands from './commands/fs.js';
@@ -46,6 +46,7 @@ registerBuiltins();
 
 function mount(win, body) {
 	let state = load();
+	let seen = Desk.store.get(KEY);   // the stored value as this window last read or wrote it
 	let histPos = state.history.length;
 	let draft = '';
 	let busy = false;
@@ -80,7 +81,18 @@ function mount(win, body) {
 
 	/* ---------- Output ---------- */
 
-	const bottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+	/* Scrolling makes the browser lay out the page, so it happens once per frame for all rows printed
+	   until then — a command may print thousands. The oldest rows beyond MAX_ROWS go at the same time */
+	let frame = 0;
+	let added = 0;
+	function settle() {
+		cancelAnimationFrame(frame);
+		frame = 0;
+		added = 0;
+		for (let n = out.childNodes.length - MAX_ROWS; n > 0; n--) out.firstChild.remove();
+		scroller.scrollTop = scroller.scrollHeight;
+	}
+	const bottom = () => { frame ||= requestAnimationFrame(settle); };
 
 	/* An io for one command: after Ctrl+C (signal aborted) its late output is dropped */
 	function makeIo(signal = null) {
@@ -90,7 +102,9 @@ function mount(win, body) {
 			const row = h('div', { class: ['term-row', cls] }, nodes);
 			if (!live()) return row;
 			out.append(row);
-			bottom();
+			/* A background tab has no frames */
+			if (++added > MAX_ROWS) settle();
+			else bottom();
 			return row;
 		}
 
@@ -234,10 +248,26 @@ function mount(win, body) {
 		shake: wobble
 	});
 
+	function keep() {
+		save(state);
+		seen = Desk.store.get(KEY);
+	}
+
+	/* Another tab ran a command or cleared the history: what is stored counts. A write that failed
+	   leaves the stored value as it was, and this window its own lines */
+	function takeIn() {
+		if (Desk.store.get(KEY) === seen) return;
+		const atEnd = histPos === state.history.length;
+		state = load();
+		seen = Desk.store.get(KEY);
+		histPos = atEnd ? state.history.length : Math.min(histPos, state.history.length);
+	}
+
 	function clearHistory() {
+		takeIn();
 		state = { ...state, history: [] };
 		histPos = 0;
-		save(state);
+		keep();
 		io.dim(t('histCleared'));
 	}
 
@@ -245,6 +275,7 @@ function mount(win, body) {
 
 	async function run(lineText) {
 		const text = lineText.trim();
+		histPos = state.history.length;
 		if (!text) {
 			echo(lineText);
 			return;
@@ -255,8 +286,9 @@ function mount(win, body) {
 		const cmd = fold(name);
 		const entry = commands.get(cmd);
 		echo(entry?.def.sensitive && args.length ? `${name} …` : lineText);
+		takeIn();
 		state = pushHistory(state, historyLine(text, entry), historySize());
-		save(state);
+		keep();
 		histPos = state.history.length;
 		if (!entry) {
 			io.err(t('notFound', { name }));
@@ -358,6 +390,7 @@ function mount(win, body) {
 		} else if (mod(e) && e.key.toLowerCase() === 'u') {
 			e.preventDefault();
 			input.value = '';
+			histPos = state.history.length;
 		}
 	});
 
@@ -384,8 +417,12 @@ function mount(win, body) {
 	const reload = ({ names, groups } = {}) => {
 		if ((names && !names.includes(KEY)) || (groups && !groups.includes('terminal'))) return;
 		state = load();
+		seen = Desk.store.get(KEY);
 		histPos = state.history.length;
 	};
+	const offStore = Desk.on('store:change', ({ name, external } = {}) => {
+		if (name === KEY && external) takeIn();
+	});
 	const offRestore = Desk.on('storage:restore', reload);
 	const offReset = Desk.on('storage:reset', reload);
 
@@ -394,7 +431,7 @@ function mount(win, body) {
 	if (state.last) io.dim(t('lastLogin', { date: Desk.i18n.fmtDate(new Date(state.last), { dateStyle: 'medium', timeStyle: 'short' }) }));
 	io.dim(t('welcomeHelp'));
 	state = { ...state, last: Date.now() };
-	save(state);
+	keep();
 
 	win.state.term = {
 		input, labels, clear, clearHistory,
@@ -403,7 +440,8 @@ function mount(win, body) {
 			closing = true;
 			current?.abort();
 			for (const finish of [...asks]) finish(null);
-			save(state);
+			cancelAnimationFrame(frame);
+			offStore();
 			offVault();
 			offRestore();
 			offReset();

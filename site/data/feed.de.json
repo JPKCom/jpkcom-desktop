@@ -6,6 +6,15 @@
 	"authors": [{ "name": "Jean Pierre Kolb", "url": "https://www.jpkc.com/" }],
 	"items": [
 		{
+			"id": "jpkcom-desktop-1.5.0",
+			"url": "../content/de/changelog.html?release=1.5.0",
+			"title": "JPKCom Desktop 1.5.0 ist erschienen",
+			"summary": "Fenster lassen sich ohne Ziehen verschieben und vergrößern, Musik verstummt beim Ausschalten, und Fenster, Apps und Offline-Kopie funktionieren zuverlässiger.",
+			"content_text": "JPKCom Desktop 1.5.0 macht Fenster per Tastatur und Touch leichter bedienbar und verbessert Apps, Start und Offline-Kopie. Die Einzelheiten stehen in den Versionshinweisen.",
+			"date_published": "2026-12-22T20:45:00+01:00",
+			"tags": ["release"]
+		},
+		{
 			"id": "jpkcom-desktop-1.4.1",
 			"url": "../content/de/changelog.html?release=1.4.1",
 			"title": "JPKCom Desktop 1.4.1 ist erschienen",

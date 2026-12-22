@@ -25,6 +25,9 @@
 
 <h2 id="browser">Was in deinem Browser bleibt</h2>
 <p>Der Desktop setzt keine Cookies und nutzt kein Tracking. Deine Einstellungen (Sprache, Modus, Hintergrund, Dock) und die Inhalte der Apps (Notizen, Aufgaben, Editor-Dokumente, Rechnerverlauf) liegen im lokalen Speicher deines Browsers — nur auf deinem Gerät. Sie erreichen nie den Server. Einstellungen → Zurücksetzen löscht sie; Einstellungen → Daten → Sicherung speichert sie als Datei.</p>
+<p>Im Sitzungsspeicher (Session Storage) des Tabs merkt sich der Desktop außerdem, dass sein Startbildschirm schon zu sehen war. Der Browser löscht diesen Vermerk, wenn du den Tab schließt.</p>
+<p>Damit der Desktop schnell startet und auch ohne Verbindung funktioniert, legt ein Service Worker eine Kopie der Desktop-Dateien und der gelesenen Seiten im Cache-Speicher (Cache Storage) deines Browsers ab. Einstellungen → Zurücksetzen → Offline-Kopien löscht sie. [Entferne diesen Absatz, wenn du die Offline-Kopie abgeschaltet hast: <code>pwa.enabled: false</code>.]</p>
+<p>[Nur wenn deine Website den Tresor für private Lesezeichen nutzt: Wenn du auf diesem Gerät angemeldet bleiben möchtest, speichert dein Browser deinen Benutzernamen und einen Schlüssel in IndexedDB. Der Schlüssel lässt sich nicht exportieren, dein Passwort wird nicht gespeichert. Der Befehl <code>logout</code> im Terminal oder Einstellungen → Zurücksetzen → Private Lesezeichen löscht beides.]</p>
 
 <h2 id="services">Online-Dienste</h2>
 <p>Manche Funktionen können Daten von anderen Servern laden. Sie sind aus, solange die Website sie nicht anbietet, und jede fragt vor ihrer ersten Anfrage nach deiner Einwilligung; unter Einstellungen → Online-Dienste widerrufst du sie. Stimmst du zu, erhält der Anbieter deine IP-Adresse und die üblichen Angaben deines Browsers. [Liste die Dienste auf, die du anbietest, zum Beispiel:]</p>

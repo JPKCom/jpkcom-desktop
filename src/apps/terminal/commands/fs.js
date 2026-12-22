@@ -13,7 +13,7 @@
 
 import Desk from '../../../core/api.js';
 import { textOf } from '../registry.js';
-import { fold, resolve, MAX_FETCH, isTextPath, manPlan, hasManual, manLookup, manMiss, manOutcome, isHtmlType } from '../lib.js';
+import { fold, resolve, cutText, isTextPath, manPlan, hasManual, manLookup, manMiss, manOutcome, isHtmlType } from '../lib.js';
 import { dirNames, isDir, listing, targets, files } from '../catalog.js';
 
 const t = (key, params) => Desk.t(`terminal.${key}`, params);
@@ -39,7 +39,7 @@ export async function loadText(io, path, label, { quiet = false } = {}) {
 	const done = io.progress(t('loading', { name: label }));
 	try {
 		const text = await Desk.net.getText(url.href, { accept: 'text/markdown, text/plain', signal: io.signal });
-		return { text: text.slice(0, MAX_FETCH), url: url.href };
+		return { ...cutText(text), url: url.href };
 	} catch (e) {
 		if (e?.code !== 'aborted' && !quiet) io.err(t('fetchError', { name: label }));
 		return null;
@@ -48,10 +48,11 @@ export async function loadText(io, path, label, { quiet = false } = {}) {
 	}
 }
 
-/** Prints a text: Markdown for .md (and text/markdown), else line by line */
-function printText(io, { text, url }) {
+/** Prints a text: Markdown for .md (and text/markdown), else line by line. A note says when it was cut short */
+function printText(io, { text, cut, url }) {
 	if (/\.(md|markdown)$/i.test(new URL(url).pathname)) io.markdown(text, url);
 	else for (const l of text.replace(/\n$/, '').split('\n')) io.say(l, 'term-pre');
+	if (cut) io.dim(t('cutShort'));
 }
 
 /** Rows of a match list */
@@ -99,7 +100,7 @@ function planOf(x, cfg) {
 }
 
 /**
- * One manual file → { text, url } | { miss: 'external'|'missing'|'failed'|'stop'|'aborted' }.
+ * One manual file → { text, cut, url } | { miss: 'external'|'missing'|'failed'|'stop'|'aborted' }.
  * Same origin only; an HTML answer (a fallback page sent with 200) counts as missing.
  */
 async function fetchManual(path, signal) {
@@ -112,7 +113,7 @@ async function fetchManual(path, signal) {
 			onHeaders: h => { html = isHtmlType(h.get('Content-Type')); }
 		});
 		/* a long manual is cut short and printed, as `cat` does (1.1.0) */
-		return html ? { miss: 'missing', url: url.href } : { text: text.slice(0, MAX_FETCH), url: url.href };
+		return html ? { miss: 'missing', url: url.href } : { ...cutText(text), url: url.href };
 	} catch (e) {
 		return { miss: manMiss(e), url: url.href };
 	}
@@ -258,8 +259,8 @@ export default function fsCommands(cfg) {
 			usage: '@terminal.usage.open',
 			man: '@terminal.man.open',
 			complete: (word, { shell }) => [...targets({ first: shell.cwd() || null }).map(x => x.key), ...dirNames().map(d => `${d}/`)],
-			run(args, io, { shell, rest }) {
-				const q = rest.trim();
+			run(args, io, { shell }) {
+				const q = args.join(' ').trim();
 				if (!q) {
 					io.err(t('usage', { usage: Desk.L('@terminal.usage.open') }));
 					return;
@@ -287,13 +288,14 @@ export default function fsCommands(cfg) {
 			usage: '@terminal.usage.cat',
 			man: '@terminal.man.cat',
 			complete: () => files().map(f => f.name),
-			async run(args, io, { rest }) {
+			async run(args, io) {
 				const list = files();
 				const names = () => {
 					if (list.length) io.dim(t('files', { files: list.map(f => f.name).join('  ') }));
 					else io.dim(t('noFiles'));
 				};
-				const raw = fold(rest.trim());
+				const q = args.join(' ').trim();
+				const raw = fold(q);
 				if (!raw) {
 					io.say(t('catUsage', { example: list[0]?.name ?? 'readme' }));
 					names();
@@ -303,7 +305,7 @@ export default function fsCommands(cfg) {
 				const file = list.find(f => fold(f.name) === raw || fold(f.name).replace(/\.(md|markdown|txt)$/, '') === bare
 					|| f.aliases.includes(raw) || f.aliases.includes(bare));
 				if (!file) {
-					io.err(t('noSuch', { cmd: 'cat', name: rest.trim() }));
+					io.err(t('noSuch', { cmd: 'cat', name: q }));
 					names();
 					return;
 				}
@@ -317,8 +319,8 @@ export default function fsCommands(cfg) {
 			usage: '@terminal.usage.man',
 			man: '@terminal.man.man',
 			complete: (word, { shell }) => [...shell.commands.names(), ...targets().filter(x => hasManual(planOf(x, cfg))).map(x => x.key)],
-			async run(args, io, { shell, rest }) {
-				const q = rest.trim();
+			async run(args, io, { shell }) {
+				const q = args.join(' ').trim();
 				if (!q) {
 					io.say(t('whichManual'));
 					return;

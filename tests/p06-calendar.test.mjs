@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isoWeek, monthGrid, columnDay, resolveFirstDay, shiftMonth, ymd, sampleDay, isoDay, sameDay } from '../src/modules/calendar/core.js';
+import { isoWeek, monthGrid, columnDay, resolveFirstDay, shiftMonth, ymd, sampleDay, isoDay, sameDay, weekdayStyle, gridCalendar } from '../src/modules/calendar/core.js';
 
 test('ISO 8601 week numbers at year boundaries', () => {
 	assert.equal(isoWeek(new Date(2026, 0, 1)), 1);    // Thursday
@@ -41,4 +41,18 @@ test('columns, first day, paging', () => {
 	assert.equal(isoDay(sampleDay(1)), 1);
 	assert.equal(isoDay(sampleDay(7)), 7);
 	assert.ok(sameDay(new Date(2026, 1, 3, 23), new Date(2026, 1, 3, 1)));
+});
+
+test('weekday heads: the narrow form for the whole row when a short name does not fit', () => {
+	const names = (locale, weekday = 'short') => Array.from({ length: 7 }, (_, i) => new Intl.DateTimeFormat(locale, { weekday }).format(sampleDay(i + 1)));
+	for (const l of ['en-GB', 'de-DE', 'fr-FR', 'pt-BR', 'ja-JP', 'hi-IN', 'km-KH']) assert.equal(weekdayStyle(names(l)), 'short', l);
+	for (const l of ['ar-EG', 'fa-IR', 'th-TH', 'pt-PT', 'he-IL', 'sw-KE']) assert.equal(weekdayStyle(names(l)), 'narrow', l);
+	assert.equal(weekdayStyle(['Mon.', 'Tues.']), 'short', 'the dot is not shown and does not count');
+	assert.equal(weekdayStyle(['Mon', 'Wednes']), 'narrow', 'one long name is enough');
+});
+
+test('dates beside the month grid: a calendar with other months gives way to the Gregorian one', () => {
+	for (const l of ['en-GB', 'de-DE', 'ar-EG', 'he-IL', 'ja-JP', 'th-TH', 'ja-JP-u-ca-japanese', 'zh-TW-u-ca-roc']) assert.equal(gridCalendar(l), null, l);
+	for (const l of ['fa-IR', 'ar-SA-u-ca-islamic-umalqura', 'he-IL-u-ca-hebrew']) assert.equal(gridCalendar(l), 'gregory', l);
+	assert.equal(gridCalendar('not a tag'), null);
 });

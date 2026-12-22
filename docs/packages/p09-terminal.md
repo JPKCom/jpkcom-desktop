@@ -15,7 +15,7 @@ modules and site scripts extend.
 | `src/apps/terminal/config.js` | what the descriptor needs at boot (pure): `cleanConfig` (`manUrl` checked with `cleanMan` of `src/core/man.js`), `cleanDoh`, `cleanState`, `isRelPath` (now `isSitePath` of `src/core/url.js`, re-exported under the old name), `NAME`, `MAX_LINE`, `HISTORY_DEFAULT`, `HISTORY_MAX` |
 | `src/apps/terminal/registry.js` | the command registry (pure, boot): `createCommands()` (with `reserve()`), `cleanDef()`, `textOf()` |
 | `src/apps/terminal/window.js` | **loaded with the first window** (app field `load`): the window (output log, prompt, keys, completion, `readLine`), the `io` given to commands; registers the built-in commands when imported |
-| `src/apps/terminal/lib.js` | pure helpers (loaded with the window; re-exports `config.js`): `parse`, `fold` (the shared rule of `src/core/text.js`, ß → ss), `distance`, `nearest`, `resolve`, `completeLine`, `pushHistory`, `historyLine`, `cleanFiles`, `fillTemplate`, `isSafeHref`, `markdownRows`, `human`; manual pages of entries: `expandMan`, `manPlan`, `hasManual`, `manLookup`, `manOutcome`, `manMiss`, `isHtmlType`, `isTextPath`, `MAN_VARS`, `MAX_MAN_SOURCES` |
+| `src/apps/terminal/lib.js` | pure helpers (loaded with the window; re-exports `config.js`): `parse`, `cutText` (with `MAX_FETCH`, `MAX_LINES`), `MAX_ROWS`, `fold` (the shared rule of `src/core/text.js`, ß → ss), `distance`, `nearest`, `resolve`, `completeLine`, `pushHistory`, `historyLine`, `cleanFiles`, `fillTemplate`, `isSafeHref`, `markdownRows`, `human`; manual pages of entries: `expandMan`, `manPlan`, `hasManual`, `manLookup`, `manOutcome`, `manMiss`, `isHtmlType`, `isTextPath`, `MAN_VARS`, `MAX_MAN_SOURCES` |
 | `src/apps/terminal/catalog.js` | directories, `open` targets and counts from the app registry; the validated `files` of `site/apps.js` |
 | `src/apps/terminal/commands/core.js` | `help`, `history`, `clear`, `echo`, `search`, `exit` |
 | `src/apps/terminal/commands/fs.js` | `ls`, `cd`, `pwd`, `open`, `cat`, `man` |
@@ -36,7 +36,7 @@ modules and site scripts extend.
 `lib.js`, `catalog.js`, `commands/*.js` and `terminal.css` (≈ 88 KB) come with the first window. Hooks
 (all in `window.js`): `mount`, `focus` (an open question field first, else the prompt), `relabel` (accessible names —
 old output stays in the language it was printed in, as in the original), `menu` (Clear output, Clear
-history), `unmount` (saves, cancels a running command, answers open questions with `null`).
+history), `unmount` (cancels a running command, answers open questions with `null`).
 No `serialize`: a restored terminal starts with a fresh screen, as before.
 
 ## Commands
@@ -45,12 +45,17 @@ Visible in `help` (in this order, only those available right now):
 `help ls cd pwd open man cat search dig host history clear date cal whoami uname neofetch browser df du
 lang theme accent credits echo exit`. Hidden: `nslookup` (= `host`) and the eggs.
 
+**One rule for arguments** (`parse()`): words are separated by spaces; `"…"` or `'…'` around a word keeps its spaces
+(`open "Audio Player"`), a quote within a word is part of it (`isn't`). Every built-in command works with `args`, the
+words without their quotes; where a name may have spaces they are joined with one space again, so
+`open Audio Player` means the same. A quoted phrase for the search needs quotes around it: `search '"exact phrase"'`.
+
 | Command | Notes |
 |---|---|
 | `ls [dir …]`, `cd [dir\|..\|~]`, `pwd` | directories are `apps` (every launchable app except the launcher and collection items) and **one per collection** of `site/apps.js` (groups as sub-headings, sorted as the collection says). `cd` is real now: the prompt shows `~/<dir>`, `ls` without argument lists it, `open`/`man` look there first. `cd /` keeps the original's joke. |
 | `open <name\|dir/name\|address>` | exact key or name → unique prefix → unique part of the name (accent- and case-insensitive); keys are app ids and item slugs; `https://…`, `/path`, `./`, `../` open through `Desk.openUrl`. |
-| `cat <file>` | the `files` section of `site/apps.js`: `{ name: 'path' \| { lang: 'path' } \| { url, aliases: [] } }`, paths relative to the root, **same origin only** (`net.getText`). `.md` is rendered (front matter dropped, headings, fences, `**bold**`, `` `code` ``, links: https or site paths, relative ones resolved against the file), anything else printed as is. `.md`/`.txt` suffixes may be omitted. |
-| `man <command\|entry>` | built-in and plugin commands: NAME (help line), SYNOPSIS (`usage`), DESCRIPTION (`man`) — texts from i18n (`terminal.usage.*`, `terminal.man.*`) or the plugin's definition. Entries: collection items read a text manual (`.md`/`.markdown`/`.txt` on this site) from their own `man`, else the collection's `man`, else `config.terminal.manUrl`; an item's `docs` text file is still printed when it has no `man`; `~/apps` entries only use `docs` (see "Manual pages of entries"). After a printed manual the "Full documentation" line links the page (`docs` when not printed, else a non-text `man` path), or — as the original did — the entry itself (its `url` when https or on this site, else a button that launches it). An exact name always means that entry: one without a manual, or whose files are all missing (404/410, HTML answer), gets a dim `<name> has no manual page.` with that link — not an error; only a failed request (offline, timeout, server error) prints the error row; a manual longer than `MAX_FETCH` characters is cut short, as with `cat`. A name that matches nothing answers "No manual entry". A hidden command has a page only when it is documented (`help`/`usage`/`man`) and asked for by its exact name — eggs answer "No manual entry", as in the original. |
+| `cat <file>` | the `files` section of `site/apps.js`: `{ name: 'path' \| { lang: 'path' } \| { url, aliases: [] } }`, paths relative to the root, **same origin only** (`net.getText`). `.md` is rendered (front matter dropped, headings, fences, `**bold**`, `` `code` ``, links: https or site paths, relative ones resolved against the file), anything else printed as is. `.md`/`.txt` suffixes may be omitted. At most the first `MAX_FETCH` (400,000) characters and `MAX_LINES` (9,000) lines are printed (`cutText()`); a note (`terminal.cutShort`) says when there is more. |
+| `man <command\|entry>` | built-in and plugin commands: NAME (help line), SYNOPSIS (`usage`), DESCRIPTION (`man`) — texts from i18n (`terminal.usage.*`, `terminal.man.*`) or the plugin's definition. Entries: collection items read a text manual (`.md`/`.markdown`/`.txt` on this site) from their own `man`, else the collection's `man`, else `config.terminal.manUrl`; an item's `docs` text file is still printed when it has no `man`; `~/apps` entries only use `docs` (see "Manual pages of entries"). After a printed manual the "Full documentation" line links the page (`docs` when not printed, else a non-text `man` path), or — as the original did — the entry itself (its `url` when https or on this site, else a button that launches it). An exact name always means that entry: one without a manual, or whose files are all missing (404/410, HTML answer), gets a dim `<name> has no manual page.` with that link — not an error; only a failed request (offline, timeout, server error) prints the error row; a very long manual is cut short with a note, as with `cat`. A name that matches nothing answers "No manual entry". A hidden command has a page only when it is documented (`help`/`usage`/`man`) and asked for by its exact name — eggs answer "No manual entry", as in the original. |
 | `search <words>` | `Desk.searchFor()`; only while a `search` service exists. |
 | `dig`, `host`, `nslookup` | only with `config.terminal.doh` **and** `config.services.dns === true`; `Desk.consent.ask('dns', { within: win })` before the first query; `Desk.net.getJson(url, { service: 'dns', accept: 'application/dns-json', timeout: 6000, signal })`. Output layout as in the original; the resolver's name comes from `doh.name`. |
 | `cal` | month grid starting on `config.calendar.firstDay` (1–7) or the language's own week start (`i18n.weekInfo()`); today and holidays highlighted; holiday list under `Desk.holidays.heading()` when the `holidays` service has a region. |
@@ -157,7 +162,7 @@ when it is not, no levels.
 
 **Fetching** (`fetchManual`, sequential, stops at the first success, aborts with `io.signal`):
 `Desk.net.request(url, { read: 'text', accept: 'text/markdown, text/plain', signal, onHeaders })`; a longer
-text is cut to its first `MAX_FETCH` characters and printed, as `cat` does (and as 1.1.0 did).
+text is cut (`cutText()`) and printed with a note at its end, as `cat` does.
 
 | Answer | Classified as | Next path |
 |---|---|---|
@@ -215,9 +220,15 @@ they are data files: always fetched from the server first, the offline copy only
 network (P12 "Code and data"). Elsewhere under `site/`, a manual the desktop read once stays current in
 the offline copy: the worker refreshes it in place and drops it when it is gone (P12 "Fast start").
 
+## Output
+
+Rows are appended at once; the view scrolls to the end once per frame for all of them (`settle()` in
+`window.js`), so a command may print thousands of rows without holding up the page. The output keeps the newest
+`MAX_ROWS` (10,000) rows.
+
 ## Keys and accessibility
 
-Enter runs; ↑/↓ history (draft kept); **Tab** completes commands, then arguments through each command's
+Enter runs; ↑/↓ history (draft kept; an empty Enter and Ctrl/⌘+U go back to its end); **Tab** completes commands, then arguments through each command's
 `complete()` (one match → completed + space, common prefix, else the list) — **on an empty line Tab is
 not taken**, so the keyboard never gets stuck; Ctrl/⌘+L clears (the help shows the shortcut through `i18n.keys('Mod+L')`); Ctrl/⌘+C without a selection cancels
 the line (prints `^C`) — while a command runs (the focus rests on the output, `tabindex=-1`) it aborts it
@@ -257,6 +268,7 @@ place in the order (`help` lists the built-ins first, as before) and refuses eve
 `io`: `say(text | nodes[], cls?)`, `print(nodes, cls?)`, `err`, `dim`, `heading`, `blank`,
 `table(rows, { gap, wrap })`, `link(text, href, base?)`, `markdown(text, baseUrl)`, `progress(text) → done()`,
 `readLine(label, { secret })` → `string | null`, `clear()`, `cols()`, `win`, `signal`.
+`args` are the words without their quotes, `ctx.rest` is the line after the command name as typed, quotes included.
 `ctx`: `{ name, rest, line, shell: { cwd(), cd(dir), user(), host(), history(), clearHistory(), commands, close(), shake() } }`.
 Row classes for `say`: `term-pre` (no wrapping), `term-h`, `term-dim`, `term-err`, `term-kv`, `term-indent`.
 
@@ -275,7 +287,7 @@ as before: a built-in name is refused from the start (reserved).
 Contributions consumed: `terminal` (e.g. the vault's `login`/`logout`, which use `io.readLine` with
 `{ secret: true }` and `i18n.isYes()`; the Fortune app's `fortune`). Services used (all optional, null-safe): `vault`, `search`,
 `settings`, `holidays`, `wm` (through `Desk.windows()`/`Desk.close()`). Events listened to: `vault:change`
-(prompt), `storage:restore`, `storage:reset` (history), `module:loaded`, `module:failed`.
+(prompt), `store:change` (`external`), `storage:restore`, `storage:reset` (history), `module:loaded`, `module:failed`.
 
 ## Config (`config.terminal`, cleaned by `validateConfig`)
 
@@ -293,11 +305,14 @@ Also read: `brand.name`, `brand.host`, `brand.asciiLogo`, `brand.menuLabel`, `au
 ## Storage, consent, i18n, CSS
 
 - Storage key **`term`** `{ history: string[], last: timestamp }` (validated: strings ≤ 500 chars without
-  control characters, at most `historySize`; `last` a positive finite number); backup yes, reset group
+  control characters, at most `historySize`; `last` a positive time a `Date` can hold); backup yes, reset group
   **`terminal`** (order 58, "Terminal history"). A line is looked up before it is stored: a `sensitive`
   command (the vault's `login`) goes in by its name only (`historyLine()`), so arguments typed by mistake
   (`login alice secret`) reach neither storage nor backups. An unknown name is kept as typed, as in any shell
   (`logn alice secret` lands in the history).
+  Several browser tabs write one history: it is stored after every line and never when a window closes; a
+  window takes over what another tab stored, when its event arrives and before it writes. A history cleared
+  in one tab is therefore gone in all.
 - Consent service **`dns`** (hosts: the resolver's host, label `@terminal.dnsService`) — declared only when
   `config.terminal.doh` is valid. The host must be in the server's CSP `connect-src`.
 - Namespace **`terminal`** (en, de): `cmd.*`, `usage.*`, `man.*`, `noManualPage` and `manOpen` (an entry

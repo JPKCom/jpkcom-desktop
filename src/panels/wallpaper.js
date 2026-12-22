@@ -195,18 +195,32 @@ export function unregister(id) {
 	return true;
 }
 
-/** Paints the stored (or default) wallpaper into #wallpaper. */
-export function initWallpaper() {
-	target = document.getElementById('wallpaper');
+/* The stored choice, else the default, becomes the state and is painted */
+function takeStored() {
 	const saved = store.getJson(KEY);
 	const clean = cleanWallpaper(saved, known);
 	const later = clean ? null : cleanWallpaper(saved, loose);
-	if (later?.type === 'svg') pending = later.id;
+	pending = later?.type === 'svg' ? later.id : null;
 	state = clean ?? defaultValue();
 	apply(state);
+	return { saved, clean, later };
+}
+
+/** Paints the stored (or default) wallpaper into #wallpaper. */
+export function initWallpaper() {
+	target = document.getElementById('wallpaper');
+	const { saved, clean, later } = takeStored();
 	/* An old motif id (the original desktop's 'monogram' …) is stored under its new one */
 	const migrated = clean ?? later;
 	if (migrated?.type === 'svg' && saved?.id !== migrated.id) store.setJson(KEY, migrated);
+
+	/* Another tab chose a wallpaper or reset it: this one follows and writes nothing back */
+	Desk.on('store:change', ({ name, external } = {}) => {
+		if (name !== KEY || !external) return;
+		takeStored();
+		refresh();
+		Desk.emit('wallpaper:change', { value: { ...state } });
+	});
 
 	/* A module whose setup failed takes its motifs with it */
 	Desk.on('module:failed', ({ id } = {}) => {

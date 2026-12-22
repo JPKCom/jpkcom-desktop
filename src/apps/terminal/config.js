@@ -24,7 +24,8 @@ export function cleanState(v, size = HISTORY_DEFAULT) {
 	const history = Array.isArray(v.history)
 		? v.history.filter(x => typeof x === 'string' && x && x.length <= MAX_LINE && !/[\u0000-\u001f]/.test(x)).slice(-Math.max(0, size))
 		: [];
-	const last = typeof v.last === 'number' && Number.isFinite(v.last) && v.last > 0 ? v.last : null;
+	/* the latest time a Date holds: beyond, the "last login" line could not be written */
+	const last = typeof v.last === 'number' && v.last > 0 && v.last <= 8.64e15 ? v.last : null;
 	return { history: size > 0 ? history : [], last };
 }
 

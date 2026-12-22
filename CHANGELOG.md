@@ -10,6 +10,102 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The versi
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-22
+
+Windows can be moved and resized without dragging, music and videos stop when the desktop shuts down, a
+configuration with mistakes says what is wrong, and many details in windows, apps, the start and the offline
+copy work more reliably.
+
+### Upgrade notes
+
+- Upload `sw.js`, `locales/`, `src/` and `index.html` together (`docs/deploy.md` §14).
+- `npm run validate` also checks `site/config.js` and ends with exit code 1 when a module or app is missing,
+  has a script error, imports a missing file, has no default export or carries another id. It gives new
+  warnings too, so `npm run validate:strict` can fail on a site that passed before.
+- Values of the wrong type in the `wm`, `dock`, `desktop`, `power`, `pwa` and `offline` sections of
+  `site/config.js` give a console warning and the default.
+- The Catalog of the vault's own collection can no longer be pinned to the Dock, and an existing pin is
+  no longer shown. A site that places it there with `dock: true` in `site/apps.js` adds `nodock: false`
+  (`docs/packages/p07-vault.md`).
+- Own code: a `setup()` that takes longer than 10 seconds is given up. `Desk.toTrash()` also answers `false`
+  when several items are removed at once and the Trash is full. The manifest field `private` on apps, groups
+  and collections now has a meaning of its own (`docs/ARCHITECTURE.md` §7).
+- `index.html` carries neutral Open Graph data: fill in address and picture for your site.
+- Browsers: Chrome and Edge 120, Firefox 121, Safari 17.2 or newer (derived from the features used). An older
+  browser shows a notice with a button to continue.
+
+### Added
+
+- Windows can be moved and resized with the arrow keys or single clicks: "Move …" and "Resize …" in the
+  Window menu and in the menu of the title bar.
+- Event `power:down` for modules, and the service `Desk.arrange`.
+- `tests/browser/`: scenarios for a headless browser. CI starts the desktop, opens every app at desktop and
+  phone size, and runs the unit tests on Node.js 24 and 26.
+- The Reader's sanitiser also refuses SVG references written with CSS escapes or functions such as
+  `image-set()`; common colour and calculation functions stay allowed.
+
+### Changed
+
+- The window controls react to an area of at least 24 × 24 px; they look the same as before.
+- Links inside the desktop to a web app open it at the linked location, query included. "Copy link to this
+  window" leads back to exactly that place for pages and for web apps with `linkPaths: true`; for other web apps
+  it opens the app.
+- Going back or forward several steps closes or opens every window in between.
+- The title bar of a window always stays above the Dock.
+- Shutting down or restarting stops sound and video in the desktop and in web windows of the same site. Web
+  windows of another origin and sandboxed ones cannot be silenced from here.
+- Consent given or withdrawn in one tab takes effect in every open tab, and the wallpaper follows a change
+  made in another tab.
+- Resetting single groups in Settings keeps the open windows.
+- Notes and Tasks ask before closing when the browser could not store the latest changes.
+- Terminal: names in quotes work with every built-in command (`open "Audio Player"`), several browser tabs
+  share one history, long output appears at once, and the newest 10,000 lines are kept.
+- Wallpaper Horizon: icon labels are readable everywhere, the glow lies around the sun.
+- How it works describes only gestures that exist on the current device.
+- Privacy page templates (en, de) also name session storage, the offline copy and a kept vault login, and how
+  each is removed.
+
+### Fixed
+
+- Windows: a drag ends cleanly when its window closes, the system cancels it or a second finger joins in; a
+  window that asks before closing asks once, and comes back for it when it is minimised; a window that is still loading gets its title in the new language
+  after a language switch; on tablets the zoom button reacts to the next tap after a long press.
+- Shell: notification banners keep clear of desktop icons and title bars; files dropped on a web window open
+  on the desktop, and a message names the files that were not opened; All apps finds names regardless of
+  accents and works with input methods.
+- Settings on phones: the section bar always shows the selected section. Wallpaper window: no sideways
+  scrolling on very narrow screens.
+- Trash: removing many items at once no longer pushes everything else out of a full Trash: only its oldest item
+  makes room, and the desktop asks about the rest.
+- Reader: very long flat pages are shown, and switching the language keeps the page that is loading. A
+  stylesheet that failed to load is asked for again when the window is opened the next time.
+- Vault: an unlocked vault leaves nothing in the stored session.
+- Calendar: weekday names, digits, title and dates fit languages with long names, their own digits or their
+  own calendar. Holidays: Bavaria knows Reformation Day 2017.
+- Notifications: a second article with the same date is announced, a feed that could not be read is requested
+  again when the connection is back, and `Desk.notify.check()` always asks the server.
+- Catalog, Image Viewer: moving through large collections is faster, crafted SVG files no longer slow down the
+  info panel, and a message names pictures beyond the eighth.
+- Notes and Terminal open with entries that carry an impossible date. A cleared terminal history stays cleared
+  with several tabs open, and the Up key shows the last command after an empty Enter.
+- Calculator: typing after a percentage or a history value starts a new number; long calculations stay in the
+  history after a reload.
+- Editor: "Replace" works with lookahead and lookbehind, and "Replace all" reports the right number.
+- Media players: an emptied playlist leaves the system's media controls, Unmute at volume zero brings back the
+  volume from before, and files with oversized tags no longer hold up the desktop.
+- Fortune: long sayings scroll, and the cookie keeps clear of the text on low screens. Tasks: the count in the
+  selected filter is easier to read.
+- Start: a module that never finishes its setup no longer blocks it, and a `site/apps.js` without a default
+  export is reported. A language file that failed to load is fetched again at the next language switch.
+- Offline copy: holds every language a site offers; pictures, fonts and files the copy never had no longer
+  block updates when they do not answer, nor cause repeated full downloads, and files that are available again join the copy. The desktop starts from the
+  network when the browser's cache storage cannot be used. The banner for a new version comes back after a
+  language switch and for each newer version.
+- Server files: the Caddyfile sends errors with `no-cache`, `nginx.conf` names the version it needs (1.25.1+),
+  the static-web-server file documents its limit for missing images.
+- Tools: `browser-check.mjs` leaves no server behind when it is interrupted, `serve.mjs` keeps development
+  folders unserved for every spelling of a path.
+
 ## [1.4.1] — 2026-12-22
 
 Fixes throughout the desktop: no lost text in Editor, Notes and Tasks — also with the desktop open in
@@ -690,7 +786,8 @@ Initial open-source release under the MIT License.
   builder and check, i18n check, site manifest validator, vault sealing tool, PWA icon renderer,
   headless browser check, and a `node --test` suite for the pure parts of every package.
 
-[Unreleased]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.2.0...v1.3.0

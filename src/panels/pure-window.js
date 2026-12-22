@@ -1,7 +1,7 @@
 /* JPKCom Desktop — panels: pure helpers of the windows (backup and reset summaries, About texts) — © Jean Pierre Kolb — MIT License
 
-   Loaded with the panel windows that use them (backup-window.js,
-   settings-window.js, about.js), not at boot. No DOM, and the only import is
+   Loaded with the panel windows that use them (backup-window.js, about.js,
+   settings-window.js, trash-window.js, wallpaper-window.js), not at boot. No DOM, and the only import is
    the import-free core/is.js: everything here runs in Node as well
    (tests/p03-panels.test.mjs). */
 
@@ -13,6 +13,13 @@ import { isObj } from '../core/is.js';
 export function copyrightYears(since, year) {
 	const y = String(year);
 	return Number.isInteger(since) && since > 0 && since < year ? `${since}–${y}` : y;
+}
+
+/* ---------- Open panels ---------- */
+
+/** Forgets the panel of a window that closes (views: the set of open panels), and any that is gone already */
+export function release(views, win) {
+	for (const v of views) if (!v.isConnected || win.body.contains(v)) views.delete(v);
 }
 
 /* ---------- Backup and reset summaries ---------- */
@@ -132,6 +139,16 @@ export function resetPlan(shownIds, picked, allIds, asked) {
 	if (!ids.length) return null;
 	const everything = ids.length === shownIds.length;
 	return { everything, ids: everything ? [...new Set([...allIds, ...shownIds])] : ids };
+}
+
+/**
+ * The stored windows (session.js: { v, active, wins }) for after a reset that does not include them.
+ * touched(id): does the app belong to a module whose data was reset? Its window comes back without what
+ * it had noted there (state) — that may repeat the data. → the session or null (none stored). Pure.
+ */
+export function windowsAfterReset(session, touched) {
+	if (!Array.isArray(session?.wins) || !session.wins.length) return null;
+	return { ...session, wins: session.wins.map(w => (touched(w.id) ? { ...w, state: null } : w)) };
 }
 
 /**

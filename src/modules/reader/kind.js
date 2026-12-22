@@ -82,6 +82,8 @@ async function load(win, href, mode = 'push') {
 
 	const first = !r.url;   // nothing shown yet: the focus stays where the window manager put it
 	const token = ++r.token;
+	r.pending = target.href;
+	r.follow = false;
 	r.loader.classList.remove('is-done');
 
 	let page;
@@ -98,6 +100,7 @@ async function load(win, href, mode = 'push') {
 	} catch (err) {
 		if (token !== r.token || r.closed) return;
 		if (Desk.config.debug) console.warn(`[reader] ${target.href}:`, err);
+		r.pending = null;
 		r.url = target.href;
 		r.alternates = {};
 		r.title = null;
@@ -110,6 +113,7 @@ async function load(win, href, mode = 'push') {
 		return;
 	}
 
+	r.pending = null;
 	r.failed = false;
 	r.alternates = page.alternates;
 	r.title = page.title || null;
@@ -131,6 +135,17 @@ async function load(win, href, mode = 'push') {
 		else if (mode === 'push' && !first) r.scroller.focus({ preventScroll: true });
 	}
 	win.changed('location');
+	/* The language changed while it was loading (relabel()) */
+	if (r.follow) loadAlternate(win);
+}
+
+/* The page shown in the current language, when it names one → true */
+function loadAlternate(win) {
+	const r = R(win);
+	const alternate = pickAlternate(r.alternates, Desk.lang());
+	if (!alternate || !allowed(resolve(alternate, root())) || noHash(alternate) === noHash(r.url ?? '')) return false;
+	load(win, alternate);
+	return true;
 }
 
 function safeDecode(s) {
@@ -245,6 +260,8 @@ export default {
 			token: 0,
 			prefix: `r${++uid}-`,
 			url: null,
+			pending: null,   // the page on its way
+			follow: false,   // the language changed meanwhile: its alternate once it is there
 			alternates: {},
 			failed: false,
 			title: null,
@@ -312,20 +329,20 @@ export default {
 	},
 
 	/* Language switch: the page's alternate in the new language; else, while the
-	   app's start page is shown, the app's URL for that language */
+	   app's start page is shown, the app's URL for that language. A page still on its
+	   way is the one that counts, not the one shown before it: it arrives first, as only
+	   then its alternates are known */
 	relabel(win) {
 		const r = R(win);
 		relabelButtons(win);
-		const alternate = pickAlternate(r.alternates, Desk.lang());
-		const alt = alternate && allowed(resolve(alternate, root())) ? alternate : null;
 		const next = appHref(win.app);
 		const prevStart = r.startHref;
 		r.startHref = next;
-		if (alt && noHash(alt) !== noHash(r.url ?? '')) {
-			load(win, alt);
-		} else if (next && prevStart && next !== prevStart && (!r.url || noHash(r.url) === noHash(prevStart))) {
+		if (!r.pending && loadAlternate(win)) return;
+		if (next && prevStart && next !== prevStart && noHash(r.pending ?? r.url ?? '') === noHash(prevStart)) {
 			load(win, next);
 		} else {
+			r.follow = !!r.pending;
 			if (r.failed) r.scroller.replaceChildren(errorNotice(win));
 			/* No page title (none found, still loading, an error): the app's name in the new language */
 			win.setTitle(r.title, r.titleLang);

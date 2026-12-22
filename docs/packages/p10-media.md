@@ -13,8 +13,8 @@ cover; they are read locally in the browser.
 | `src/apps/media/index.js` | descriptor (`apps: [audio, video]` with `load` and the direct `canPopOut`/`canLink` guards, `files` contributions, `configKey`, service `media`) |
 | `src/apps/media/player.js` | `player(kind)` → the window hooks (`mount focus relabel menu unmount`); **loaded on demand** with the first player window (§8 `load`), together with `tags.js` and `media.css` |
 | `src/apps/media/types.js` | **the shared list** of audio/video extensions and MIME patterns, `kindOf()`, accept strings, format names |
-| `src/apps/media/tags.js` | ID3v2.2/2.3/2.4 and FLAC tag reader (pure; `readTags(blob)`, `parseTags(bytes)`) |
-| `src/apps/media/util.js` | pure helpers: `clock()`, `ratioParts()`, `bitRate()`, `nextIndex()`, `repeatAfter()`, `cleanMediaConfig()` |
+| `src/apps/media/tags.js` | ID3v2.2/2.3/2.4 and FLAC tag reader (pure; `readTags(blob)`, `parseTags(bytes)`); at most 16 MB of a file, 2,000 frames, comments or blocks and 4 KB of each text are read, so an oversized tag does not hold up the page |
+| `src/apps/media/util.js` | pure helpers: `clock()`, `ratioParts()`, `bitRate()`, `nextIndex()`, `repeatAfter()`, `heardVolume()`, `cleanMediaConfig()` |
 | `src/apps/media/media.css` | `@layer apps` + `@layer compact` — only rules inside the player window, so the descriptor lists it as `windowStyles` |
 | `locales/{en,de}/media.js` | namespace `media` |
 | `tests/p10-media-tags.test.mjs`, `tests/p10-media-util.test.mjs` | tag parser with synthetic buffers; types, helpers, config |
@@ -67,11 +67,15 @@ in the app definitions (`guards` in `index.js`, also spread into `player()`), so
   Space/Enter on buttons stay with the button): Space / K play-pause, ← / → seek by
   `config.media.seekStep` seconds (default 5), M mute, N next, P previous, F full screen (video),
   Mod+O open, Mod+I info.
+- **Mute**: at volume zero the button and M bring back the last volume heard — after a drag to zero, or arrow
+  keys in quick succession, the one from before that movement (`heardVolume()` in `util.js`: a volume counts
+  after a second of rest, a drag of the slider where it ends).
 - **App menu**: Open … (Mod+O), Play/Pause, Previous, Next, (video: Full screen,) the repeat radios,
   Playlist and Info (checkboxes), Clear playlist.
 - **Media Session**: metadata (title, artist, album, cover artwork with its type) and the action handlers
   play, pause, previous/next track, seek backward/forward (the system's offset, else 10 s), seek to. One
-  module-wide owner: whichever player played last; closing that window clears the metadata and handlers.
+  module-wide owner: whichever player played last; it shows the loaded track, also while paused. An empty
+  playlist (cleared, the last entry removed) or closing that window clears the metadata and handlers.
 - **Closing** stops playback and revokes every blob URL (files and covers).
 - **Files from the device never open as a document** (ARCHITECTURE §5). The players have no `popOut` and
   no `locationOf` (no "Open in new tab", no address), on purpose — keep it that way; their implementation

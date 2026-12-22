@@ -23,6 +23,8 @@ import { isCompact } from '../core/env.js';
 import { wm } from './wm.js';
 
 const DEFAULTS = { delay: 450, hideDelay: 250 };
+/* The click of a long press comes right after the finger went up — or never, when it slid off the button */
+const CLICK_WAIT = 400;
 
 /** config.wm.tileMenu → { delay, hideDelay } or null (switched off) (pure) */
 export function cleanTileMenu(v, warn = () => {}) {
@@ -52,6 +54,7 @@ export function initTileMenu() {
 	let hideTimer = 0;
 	let pressTimer = 0;
 	let swallowClick = false;
+	let swallowTimer = 0;
 	const wired = new WeakMap();   // win → remove()
 
 	function hide() {
@@ -120,6 +123,8 @@ export function initTileMenu() {
 		}, o);
 		/* Touch and pen: a long press opens the menu */
 		btn.addEventListener('pointerdown', e => {
+			clearTimeout(swallowTimer);
+			swallowClick = false;   // a new press: what follows is its own click
 			if (e.pointerType === 'mouse' || btn.disabled) return;
 			clearTimeout(pressTimer);
 			pressTimer = setTimeout(() => {
@@ -128,7 +133,12 @@ export function initTileMenu() {
 			}, opts.delay);
 		}, o);
 		for (const type of ['pointerup', 'pointercancel', 'pointerleave']) {
-			btn.addEventListener(type, () => clearTimeout(pressTimer), o);
+			btn.addEventListener(type, () => {
+				clearTimeout(pressTimer);
+				if (!swallowClick) return;
+				clearTimeout(swallowTimer);
+				swallowTimer = setTimeout(() => { swallowClick = false; }, CLICK_WAIT);
+			}, o);
 		}
 		/* The long press must not open the browser's context menu */
 		btn.addEventListener('contextmenu', e => e.preventDefault(), o);

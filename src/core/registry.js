@@ -35,7 +35,7 @@ const isText = v => (typeof v === 'string' && v.length > 0) || (isObj(v) && Obje
 const isUrlValue = v => isSafeUrl(v) || (isObj(v) && Object.values(v).length > 0 && Object.values(v).every(isSafeUrl));
 const isSize = v => Array.isArray(v) && v.length === 2 && v.every(n => Number.isFinite(n) && n > 0);
 const isTint = v => (typeof v === 'string' && KIND.test(v)) || (Array.isArray(v) && v.length === 2 && v.every(c => HEX.test(c)));
-const FLAGS = ['fixed', 'desktop', 'dock', 'hidden', 'nodock', 'transient', 'download', 'linkPaths'];
+const FLAGS = ['fixed', 'desktop', 'dock', 'hidden', 'nodock', 'transient', 'private', 'download', 'linkPaths'];
 
 /** Two-letter mark from a name: 'Space Invaders' → 'SI', 'Tetris' → 'Te' */
 export function initials(name) {
@@ -327,7 +327,8 @@ export function createRegistry({ L = v => (typeof v === 'string' ? v : Object.va
 		}
 		return Object.freeze({
 			id: raw.id, name: raw.name, desc: isText(raw.desc) ? raw.desc : null,
-			icon: typeof raw.icon === 'string' ? raw.icon : null, tint: isTint(raw.tint) ? raw.tint : null, source
+			icon: typeof raw.icon === 'string' ? raw.icon : null, tint: isTint(raw.tint) ? raw.tint : null,
+			private: raw.private === true, source
 		});
 	}
 
@@ -413,7 +414,8 @@ export function createRegistry({ L = v => (typeof v === 'string' ? v : Object.va
 	 * man (false, or a template on this site with {slug} or {id}, or a { lang: template } map): the terminal's
 	 * manual for every item of this source that sets none (src/core/man.js); collection(id).man → null when not set.
 	 * allLabel / webLabel: the Catalog's wording for "All" and "… on the web" (text or { lang: text }).
-	 * Its browser app (kind 'collection', id = app ?? id) is created unless the site declares it.
+	 * Its browser app (kind 'collection', id = app ?? id) is created unless the site declares it;
+	 * private: true makes that app private and keeps it out of the dock (nothing about it is stored).
 	 */
 	function addCollection(raw, { source = 'site' } = {}) {
 		const where = `collection '${raw?.id}'`;
@@ -473,7 +475,8 @@ export function createRegistry({ L = v => (typeof v === 'string' ? v : Object.va
 		if (def.app && !apps.has(def.app)) {
 			register({
 				id: def.app, kind: 'collection', collection: def.id, name: def.name, desc: def.desc,
-				icon: def.icon, tint: def.tint, size: isSize(raw.appSize) ? raw.appSize : [880, 580]
+				icon: def.icon, tint: def.tint, size: isSize(raw.appSize) ? raw.appSize : [880, 580],
+				...(raw.private === true ? { private: true, nodock: true } : {})
 			}, { source });
 		}
 		addRecords(c, raw.items, { source });

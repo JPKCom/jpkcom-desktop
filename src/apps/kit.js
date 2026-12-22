@@ -6,7 +6,7 @@
    Desk.dialog — one accessible implementation for the whole desktop) and a
    copy button with feedback.
 
-   Pure parts (newId, isId, mod, clamp helpers) work in Node as well; the
+   Pure parts (newId, isId, isTime, mod) work in Node as well; the
    tests import them from here. */
 
 import Desk from '../core/api.js';
@@ -19,6 +19,10 @@ export const sheet = (within, opts) => Desk.dialog.sheet(within, opts);
 export const confirm = (within, opts) => Desk.dialog.confirm(within, opts);
 /** alert(within, { title, text, ok }) → Promise<void> */
 export const alert = (within, opts) => Desk.dialog.alert(within, opts);
+
+/** Asked by beforeClose when the browser could not store what was typed (storage full or blocked):
+    close all the same? Cancel is focused → Promise<boolean> */
+export const confirmLoss = win => confirm(win, { title: Desk.t('kit.askLoss'), text: Desk.t('kit.askLossText'), ok: Desk.t('kit.closeAnyway'), danger: true });
 
 /** A question is open inside the window: its own shortcuts keep out */
 export const hasSheet = win => !!win?.el?.querySelector('.sheet');
@@ -36,6 +40,9 @@ export const isId = v => typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.te
 
 /** A finite number (timestamps) */
 export const isNum = v => typeof v === 'number' && Number.isFinite(v);
+
+/** A time stamp a Date can hold (ms; beyond ±8.64e15 the date formatters throw) */
+export const isTime = v => isNum(v) && Math.abs(v) <= 8.64e15;
 
 /* ---------- Labels that follow the language switch ---------- */
 

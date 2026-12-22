@@ -54,6 +54,40 @@ export function repeatAfter(current, mode, { direct = false, count = 0 } = {}) {
 	return next;
 }
 
+/**
+ * The volume that "sound again" brings back at volume zero (value): the one from before the way down.
+ * set(volume) for every change; it counts once the volume has rested for `rest` ms, so arrow keys in quick
+ * succession and the browser's own slider are one movement. hold() … release() frame a drag of our slider:
+ * nothing in between counts, however long it takes, and where it ends counts at once.
+ */
+export function heardVolume(rest = 1000) {
+	let heard = 1;
+	let level = 1;
+	let timer = 0;
+	let held = false;
+	const settle = () => {
+		clearTimeout(timer);
+		if (level > 0) heard = level;
+	};
+	return {
+		get value() { return heard; },
+		set(volume) {
+			clearTimeout(timer);
+			level = volume;
+			if (!held) timer = setTimeout(settle, rest);
+		},
+		hold() {
+			settle();
+			held = true;
+		},
+		release() {
+			if (!held) return;
+			held = false;
+			settle();
+		}
+	};
+}
+
 /** Cleans config.media: { maxItems 1–1000, seekStep 1–60 s }; invalid values are warned about and replaced */
 export function cleanMediaConfig(section, warn = () => {}) {
 	const out = { ...MEDIA_DEFAULTS };

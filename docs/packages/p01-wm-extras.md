@@ -1,8 +1,8 @@
-# P1 — Window manager extras: snap, tile menu, overview, session
+# P1 — Window manager extras: snap, tile menu, move and resize, overview, session
 
 > JPKCom Desktop — package documentation — © Jean Pierre Kolb — MIT License
 
-Four optional features of the window manager. They live in `src/wm/` and start in the `setup()` of the
+Five optional features of the window manager. They live in `src/wm/` and start in the `setup()` of the
 core part `wm` (`src/wm/index.js`), after `initWM()`. They attach only through the hook points of
 `src/wm/wm.js` (docs/ARCHITECTURE.md §19.5), never through its internals. An extra that throws on start is
 reported (`console.error`) and left out; windows keep working.
@@ -11,16 +11,18 @@ reported (`console.error`) and left out; windows keep working.
 |---|---|---|
 | `src/wm/snap.js` | Drag a title bar to the left/right edge (half) or the top edge (zoom), with a preview | `snap` |
 | `src/wm/tilemenu.js` | Arrange menu under the zoom window control (hover with the mouse, long press with touch/pen) | — |
+| `src/wm/arrange.js` | Move and resize a window without dragging: arrow keys or single clicks | `arrange` |
 | `src/wm/overview.js` | Window overview: every visible window scaled side by side, keyboard and pointer picking | `overview` |
 | `src/wm/session.js` | Session restore: the windows come back on the next visit | `session` |
-| `src/wm/extras.css` | Styles of all four (`@layer wm`) | — |
+| `src/wm/extras.css` | Styles of all five (`@layer wm`) | — |
 
 ## Snap (`snap.js`)
 
 - A drag handler (`wm.addDragHandler`): `move()` computes the zone from the pointer position relative to
   `wm.workspace` — at or above the top edge → `'max'`, within the edge width of the left/right side →
   `'left'`/`'right'` — and shows `.snap-preview` at `wm.layoutRect(zone)`; `end()` returns the zone when the
-  window was really dragged, and the WM applies it animated. Fixed windows get no preview and no zone.
+  window was really dragged and let go, and the WM applies it animated; a drag that ends otherwise (the
+  system takes the gesture over, the window closes meanwhile) only takes the preview away. Fixed windows get no preview and no zone.
 - The preview is the first child of the window layer (`wm.layer`) with `z-index = wm.topZ()`, so the
   dragged window (topmost, later in the DOM) stays above it.
 - Edge width: `config.wm.snapEdge` `[mouse, touch/pen]` (default `[8, 18]`); `config.wm.snap: false` switches
@@ -31,7 +33,8 @@ reported (`console.error`) and left out; windows keep working.
 
 - A window decorator (`wm.addDecorator`): `wire()` binds `win.controls.querySelector('.wc-max')`, `unwire()`
   removes the listeners (AbortController) and hides the menu if it belongs to that window, `beforeZoom()`
-  returns `false` once after a long press, so the click that ends the press does not zoom as well.
+  returns `false` once after a long press, so the click that ends the press does not zoom as well. When no
+  click comes (the finger slid off the button), the next press counts again.
 - Opens after `config.wm.tileMenu.delay` ms (default 450) of mouse hover, or a touch/pen long press of the
   same length (the browser's context menu on the button is suppressed). Hides `hideDelay` ms (default 250)
   after the pointer left the button and the menu, on a click elsewhere, Esc (focus returns to the zoom
@@ -45,6 +48,29 @@ reported (`console.error`) and left out; windows keep working.
   (an accent fill with `--on-accent` glyph plus the `--pressed-edge` edge — like a pressed `.win-btn` — so
   the shape keeps 3:1 against the glass in the dark theme).
 - `config.wm.tileMenu: false` switches the menu off.
+
+## Move and resize without dragging (`arrange.js`)
+
+- The items "Move …" and "Resize …" in `wm.menu.layout(win)` — the Window menu and a title bar's context menu
+  — call the service while it is there. Not in compact mode; a fixed window can only be moved.
+- They open `.arrange` above the dock, always in the same place: a title (`wm.moveName`/`wm.resizeName`), a
+  line that explains the keys (`wm.moveHint`/`wm.resizeHint`), four direction buttons, Cancel and Done — every
+  step is a single click as well (WCAG 2.5.7). It is a `role="application"`, named and described by those two
+  texts, so screen readers hand the arrow keys on; it has the focus when it opens.
+- Keys while it is open (window capture phase, before any shortcut): arrows 20 px, with Shift 1 px; Enter
+  keeps (on a button it presses that button), Esc puts back. Enter and Esc count once per press: their repeats
+  neither close the bar right after it opened nor reach an app window afterwards (`heldKeys()`, pure; the page of a web window has the focus again at once and gets them); only a
+  direction button steps on while Enter is held. Keys with Ctrl/Alt/Meta pass through. After every
+  step the position or the size is announced (`wm.position`, `wm.size`), after Esc or Cancel `wm.restored`.
+- Moving uses the limits of dragging (`movedRect()`: the title bar stays above the dock). Resizing moves the
+  right or bottom edge; where that is at the end of the room, the opposite edge gives way (`stepped()`, pure).
+- Steps start from `wm.rectOf(win)` and write only the axis they change through `wm.rect()`, so a small browser
+  window never changes the size the person wants. A zoomed or tiled window becomes free when the bar opens; put
+  back or left alone, it gets its layout again.
+- A click elsewhere, `'popovers:close'`, Tab out of the bar, window `blur`, `resize`, `'env:compact'`, a language
+  switch and another active window close it; the window stays as it is shown.
+- Service `arrange`: `{ move(win?), resize(win?), close(), isOpen() }` (default: the active window; `move()` and
+  `resize()` return `false` when that is not possible).
 
 ## Overview (`overview.js`)
 
@@ -85,7 +111,7 @@ reported (`console.error`) and left out; windows keep working.
   ```
 
   `url` = `wm.locationOf(win)`, `state` = `wm.serialize(win)` (dropped when its JSON exceeds 32 KB —
-  `MAX_STATE`). Transient apps are never stored.
+  `MAX_STATE`). Transient and private apps are never stored.
 - Restore runs **synchronously** in the session's `'desk:ready'` listener, which is registered during the
   WM's `setup()` and therefore runs before the shell's (deep links open on top, docs §3). Bottom-up:
   `wm.open(app, { url, state, restore: true })`, `wm.rect()` (as stored: a smaller browser window limits only
@@ -95,7 +121,7 @@ reported (`console.error`) and left out; windows keep working.
   `wm.relayout()` and `wm.show(active)` or `wm.focusTop()`, then one write.
 - Validation (`readSession`, pure): format `v: 1`; at most `config.session.maxWindows` entries (the
   topmost kept; `0` keeps none — saving is capped the same way); ids through `V.id`, once each; only apps the registry knows **and** `registry.available()`;
-  no `launcher`, `link` or `transient` apps; rectangles with finite coordinates (|v| ≤ 100 000), grown to
+  no `launcher`, `link`, `transient` or `private` apps; rectangles with finite coordinates (|v| ≤ 100 000), grown to
   `config.wm.minSize`; layouts from the list, none for fixed apps; `min` only when `true`; `url` must be a
   same-origin path (`V.path`) **and** accepted by the app's kind (`wm.acceptUrl`, `from: 'session'`; web apps:
   inside `app.scope` or the default folder — also for start pages outside the installation root, ARCHITECTURE
@@ -121,14 +147,14 @@ reported (`console.error`) and left out; windows keep working.
 
 ## i18n (namespace `wm`, en + de)
 
-Used: `zoom`, `tileLeft`, `tileRight`, `tileBoth`, `tileMenu`, `overviewHint` (plural, `{n}`).
+Used: `zoom`, `move`, `resize` and the texts of the bar they open, `tileLeft`, `tileRight`, `tileBoth`, `tileMenu`, `overviewHint` (plural, `{n}`).
 Added: `overview` (feature name for menus/shortcut lists), `restoreWins` (storage label of the `restore`
 key), `sessionLabel` (storage label of the `session` key). The settings switch (P3) uses its own
 `settings.restore` and `settings.restoreHint`.
 
 ## CSS (`src/wm/extras.css`, `@layer wm`)
 
-`.snap-preview`, `.tilemenu`, `.tilemenu-btn`, `.overview-dim`, `.overview-labels`, `.overview-label`,
+`.snap-preview`, `.tilemenu`, `.tilemenu-btn`, `.arrange` (`-title`, `-hint`, `-btns`), `.overview-dim`, `.overview-labels`, `.overview-label`,
 `body.is-overview` (iframes, title bars, bodies and resize handles ignore the pointer; `.win:hover` and
 `.win.is-picked` get an accent ring whose width is divided by `--xs`). Tokens: `--snap-bg --ink --radius-win
 --ease --dur --glass-strong --line-strong --shade --accent --on-accent --overlay --text --text-2
@@ -137,7 +163,8 @@ overview uses the compact padding).
 
 ## Tests
 
-`tests/p01-wm-extras.test.mjs`: snap zones and edge config, window geometry (`shownRect`, `resizedRect`), tile menu config, overview config, grid
+`tests/p01-wm-extras.test.mjs`: snap zones and edge config, window geometry (`shownRect`, `movedRect`, `resizedRect`,
+`stepped`), the reacting areas of the window controls, tile menu config, overview config, grid
 (single window, 2 × 2, centred short row, tiny areas), keyboard moves, session shape, filtering, limits,
 field validation, throwing callbacks, `maxWindows: 0`, `cleanSession` fallbacks with warnings, entry
 rounding and round trip.
@@ -164,5 +191,6 @@ rounding and round trip.
   pass through; the scale never drops below 0.02 (a tiny area no longer yields a negative scale).
 - **Session**: nothing is written before the restore ran; after a session reset no pending write puts the
   windows back; a single window state larger than 32 KB is not stored.
+- **Move and resize without dragging** (`arrange.js`): new.
 - **Snap preview** is created on the first drag (prepended to the layer) instead of at load time, and there is
   no preview for fixed windows.

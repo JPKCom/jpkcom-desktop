@@ -111,7 +111,9 @@ aber nicht als dein eigenes Logo verwenden. Für deinen eigenen Auftritt ersetzt
 
 4. Die festen Zeilen in `manifest.webmanifest` (`name`, `short_name`, `description`, `theme_color`,
    `background_color`) und in `index.html` (`<title>`, `<h1 id="desk-title">`, Beschreibung,
-   theme-color, apple-mobile-web-app-title, `<noscript>`).
+   theme-color, apple-mobile-web-app-title, `<noscript>`). Die `og:`-Zeilen dort sind die Vorschau eines
+   geteilten Links: Trag deinen Namen und deine Beschreibung auch in `og:title` und `og:description` ein,
+   und füll `og:url` und `og:image` aus, wenn du ein Bild möchtest.
    [deploy.md §11](deploy.md#11-offline-use-and-installation-pwa) listet jede Zeile auf. Behalte bitte
    die Meta-Tags `author` und `generator`.
 
@@ -195,7 +197,7 @@ anderen Port: `npm run serve -- --port 3000`. In einem Unterordner, wie auf GitH
 Danach die Prüfungen:
 
 ```sh
-npm run validate      # site/apps.js und die App-Verweise in site/config.js
+npm run validate      # site/apps.js und site/config.js: fehlende Dateien und Module, vertippte Schlüssel, Verweise
 sfw npm ci            # einmal: die Entwicklungswerkzeuge (Quellen der Tabler-Icons, Browser-Treiber)
 npm run icons:check   # die Icon-Auswahl ist aktuell (sonst: npm run icons)
 npm test              # die Unit-Tests des Projekts
@@ -225,7 +227,8 @@ deine eigene ersetzt. Pass sie an deine Website an oder lösche sie aus deiner K
   `site/theme.css` und `site/modules/`: Passe diese Prüfungen in deiner Kopie an oder lösche sie.
 
 Bis dahin schlägt `npm test` fehl und ebenso der CI-Workflow deiner Kopie (`.github/workflows/ci.yml`),
-der bei jedem Push auf `main` dieselben Prüfungen ausführt.
+der bei jedem Push auf `main` dieselben Prüfungen ausführt und außerdem jede App deiner Website in einem
+Browser ohne Fenster öffnet.
 Eine Sprache hinzugefügt? Dann auch `npm run i18n:check`.
 
 ## 5. Veröffentlichen

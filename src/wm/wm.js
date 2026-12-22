@@ -65,6 +65,12 @@ let active = null;
 
 const ANIM = () => config.ui.animMs;
 const [MIN_W, MIN_H] = config.wm.minSize;
+/* What stays of a window at the bottom: its title bar (--bar-h) and a little air */
+const BAR = 40;
+
+const ENDS = ['pointerup', 'pointercancel', 'lostpointercapture'];
+
+const isOpen = win => wins.get(win?.app.id) === win;
 
 function report(where, err) {
 	console.error(`[wm] ${where} failed:`, err);
@@ -138,18 +144,23 @@ export function layoutRect(layout) {
 
 /**
  * What a free rectangle looks like in a workspace of ws.w × ws.h (pure): never wider than it,
- * the title bar within reach. A window taller than the workspace gets the height above the
- * dock (ws.free). A fixed window keeps its size; it cannot be resized, so one that is taller
- * than the space above the dock fills that space.
+ * the title bar within reach — above the dock (ws.free), which would cover it. A window taller
+ * than the workspace gets the height above the dock. A fixed window keeps its size; it cannot be
+ * resized, so one that is taller than the space above the dock fills that space.
  */
 export function shownRect(r, ws, fixed = false) {
 	const free = ws.free ?? ws.h;
 	const w = fixed ? r.w : Math.min(r.w, ws.w);
 	return {
-		x: clamp(r.x, 100 - w, ws.w - 100), y: fixed && r.h > free ? 0 : clamp(r.y, 0, ws.h - 40),
+		x: clamp(r.x, 100 - w, ws.w - 100), y: fixed && r.h > free ? 0 : clamp(r.y, 0, free - BAR),
 		w, h: fixed || r.h > ws.h ? Math.min(r.h, free) : r.h
 	};
 }
+
+/** The rectangle moved by dx/dy (pure): the title bar stays within reach, as in shownRect(). */
+export const movedRect = (r, dx, dy, ws) => ({
+	...r, x: clamp(r.x + dx, 100 - r.w, ws.w - 100), y: clamp(r.y + dy, 0, (ws.free ?? ws.h) - BAR)
+});
 
 /**
  * The rectangle after pulling an edge or corner by dx/dy (pure): start is the shown rectangle.
@@ -171,19 +182,20 @@ export function resizedRect(start, dir, dx, dy, ws, [minW, minH] = [0, 0]) {
 		r.w = Math.min(right - r.x, ws.w);
 	}
 	if (dir.includes('n')) {
-		r.y = clamp(start.y + dy, 0, Math.min(bottom - minH, ws.h - 40));
+		r.y = clamp(start.y + dy, 0, Math.min(bottom - minH, (ws.free ?? ws.h) - BAR));
 		r.h = Math.min(bottom - r.y, ws.h);
 	}
 	return r;
 }
 
+/** The workspace for the functions above: { w, h, free } — free: the height above the dock */
+const bounds = () => ({ w: workspace.clientWidth, h: workspace.clientHeight, free: area().h });
+
 /** The rectangle a window is shown at right now (compact card, layout or its free rect within the workspace). */
 export function rectOf(win) {
 	if (isCompact()) return cardRect();
 	if (win.layout) return layoutRect(win.layout);
-	const ws = { w: workspace.clientWidth, h: workspace.clientHeight };
-	if (win.app.fixed || win.rect.h > ws.h) ws.free = area().h;
-	return shownRect(win.rect, ws, !!win.app.fixed);
+	return shownRect(win.rect, bounds(), !!win.app.fixed);
 }
 
 function apply(win) {
@@ -270,7 +282,7 @@ export function defineKind(kind, def) {
 	}
 	const frozen = Object.freeze({ ...def });
 	kinds.set(kind, frozen);
-	if (tracking()) kindOwners.set(kind, tracking());
+	if (tracking() && typeof def.load === 'function') kindOwners.set(kind, tracking());
 	trackSetup(() => {
 		if (kinds.get(kind) !== frozen) return;
 		kinds.delete(kind);
@@ -284,7 +296,14 @@ export function defineKind(kind, def) {
 const KIND_HOOKS = ['mount', 'focus', 'relabel', 'unmount', 'reopen', 'serialize', 'restore', 'locationOf', 'acceptUrl',
 	'reload', 'popOut', 'canPopOut', 'canLink', 'menu', 'beforeClose'];
 const kindLoads = new Map(); // kind → Promise of the complete definition while load() runs
-const kindOwners = new Map(); // kind → id of the module whose setup() defined it (its windowStyles come along)
+const kindOwners = new Map(); // kind with load() → id of the module whose setup() defined it (its windowStyles come along)
+
+/* A kind whose code is loaded but whose stylesheet failed: nothing calls loadKind() for it again, so every
+   window of the kind asks (nothing to do once they are in) — like the apps of a module (core/modules.js) */
+on('window:open', ({ win } = {}) => {
+	const owner = kindOwners.get(win?.app?.kind);
+	if (owner) windowStyles(owner);
+});
 
 /**
  * A kind defined with load() (its window code on demand): load it once and put the complete
@@ -342,6 +361,8 @@ function createWin(app, def, opts) {
 		ready: null,
 		/* While the window code loads (app field load): { state, reopen } — what open() and reopen() asked for */
 		pending: null,
+		/* The kind's beforeClose() has not answered yet (close()) */
+		closing: false,
 		rect: initialRect(app),
 		layout: null,
 		min: false,
@@ -540,28 +561,46 @@ async function mountLater(win, opts) {
    Pointer: drag the title bar, resize at the edges
    ============================================================ */
 
-function track(target, e, cursor, onMove, onEnd) {
+let tracked = null;   // the drag or resize going on: { win, stop() }
+
+/* A further finger on a bar or an edge while one is dragging: not a drag of its own */
+const extraFinger = e => !!tracked && !e.isPrimary;
+
+/*
+ * Follows the pointer that went down (no other one) until it goes up: onMove(event) once per frame,
+ * then onEnd(event, done). done is false when it did not go up here: the system took the gesture
+ * over (pointercancel), the capture was lost, or the window closed meanwhile — close() calls
+ * stop(), because a title bar that left the page gets no further events.
+ */
+function track(win, target, e, cursor, onMove, onEnd) {
+	tracked?.stop();
 	target.setPointerCapture?.(e.pointerId);
 	document.body.classList.add('wm-busy');
 	document.body.style.setProperty('--wm-cursor', cursor);
 	let raf = 0;
 	let last = e;
 	const move = ev => {
+		if (ev.pointerId !== e.pointerId) return;
 		last = ev;
 		if (!raf) raf = requestAnimationFrame(() => { raf = 0; onMove(last); });
 	};
-	const end = () => {
+	const finish = done => {
+		for (const type of ENDS) target.removeEventListener(type, end);
 		target.removeEventListener('pointermove', move);
-		target.removeEventListener('pointerup', end);
-		target.removeEventListener('pointercancel', end);
 		cancelAnimationFrame(raf);
-		onMove(last);
+		tracked = null;
+		if (isOpen(win)) onMove(last);
 		document.body.classList.remove('wm-busy');
-		onEnd?.(last);
+		onEnd(last, done);
 	};
+	const end = ev => {
+		/* A capture lost further in is only the browser's own (touch) giving way to this one */
+		if (ev.pointerId !== e.pointerId || (ev.type === 'lostpointercapture' && ev.target !== target)) return;
+		finish(ev.type === 'pointerup');
+	};
+	tracked = { win, stop: () => finish(false) };
 	target.addEventListener('pointermove', move);
-	target.addEventListener('pointerup', end);
-	target.addEventListener('pointercancel', end);
+	for (const type of ENDS) target.addEventListener(type, end);
 }
 
 function eachDrag(name, ...args) {
@@ -588,14 +627,14 @@ function wirePointer(win) {
 
 	bar.addEventListener('pointerdown', e => {
 		win.pointer = e.pointerType;
-		if (e.button !== 0 || e.target.closest('button, a, input, select, textarea') || isCompact()) return;
+		if (e.button !== 0 || e.target.closest('button, a, input, select, textarea') || isCompact() || extraFinger(e)) return;
 		e.preventDefault();
 		const sx = e.clientX;
 		const sy = e.clientY;
 		let base = rectOf(win);
 		let dragging = false;
 
-		track(bar, e, 'default', ev => {
+		track(win, bar, e, 'default', ev => {
 			const dx = ev.clientX - sx;
 			const dy = ev.clientY - sy;
 			if (!dragging) {
@@ -614,20 +653,23 @@ function wirePointer(win) {
 				eachDrag('start', win, ev);
 			}
 			/* Only the position: the wanted size stays, also while less of it is shown */
-			win.rect.x = clamp(base.x + dx, 100 - base.w, workspace.clientWidth - 100);
-			win.rect.y = clamp(base.y + dy, 0, workspace.clientHeight - 40);
+			const to = movedRect(base, dx, dy, bounds());
+			win.rect.x = to.x;
+			win.rect.y = to.y;
 			apply(win);
 			eachDrag('move', win, ev);
-		}, last => {
-			const zone = eachDrag('end', win, last, dragging);
+		}, (last, done) => {
+			/* Not let go here: the preview goes, no zone applies, the window stays where it is */
+			const zone = eachDrag('end', win, last, dragging && done);
+			if (!isOpen(win)) return;
 			focusFrame(win);
 			if (dragging) {
-				if (zone) animate(win, () => setLayout(win, zone));
+				if (zone && done) animate(win, () => setLayout(win, zone));
 				else changed(win, 'geometry');
 				return;
 			}
 			/* Touch and pen: a double tap zooms (dblclick is unreliable there) */
-			if (e.pointerType === 'mouse') return;
+			if (e.pointerType === 'mouse' || !done) return;
 			const now = Date.now();
 			if (now - (win.lastTap || 0) < config.wm.doubleTapMs) {
 				win.lastTap = 0;
@@ -644,7 +686,7 @@ function wirePointer(win) {
 
 	for (const handle of el.querySelectorAll(':scope > .rz')) {
 		handle.addEventListener('pointerdown', e => {
-			if (e.button !== 0) return;
+			if (e.button !== 0 || extraFinger(e)) return;
 			e.preventDefault();
 			const dir = handle.dataset.dir;
 			const start = rectOf(win);
@@ -653,18 +695,18 @@ function wirePointer(win) {
 			const sy = e.clientY;
 			const cursor = getComputedStyle(handle).cursor;
 
-			track(handle, e, cursor, ev => {
+			track(win, handle, e, cursor, ev => {
 				const dx = ev.clientX - sx;
 				const dy = ev.clientY - sy;
 				/* A click on the edge changes nothing */
 				if (!moved && !dx && !dy) return;
 				moved = true;
-				const r = resizedRect(start, dir, dx, dy, { w: workspace.clientWidth, h: workspace.clientHeight }, [MIN_W, MIN_H]);
+				const r = resizedRect(start, dir, dx, dy, bounds(), [MIN_W, MIN_H]);
 				/* Pulling a side edge says nothing about the wanted height, and the other way round */
 				if (/[ew]/.test(dir)) Object.assign(win.rect, { x: r.x, w: r.w });
 				if (/[ns]/.test(dir)) Object.assign(win.rect, { y: r.y, h: r.h });
 				apply(win);
-			}, () => changed(win, 'geometry'));
+			}, () => { if (isOpen(win)) changed(win, 'geometry'); });
 		});
 	}
 }
@@ -735,9 +777,12 @@ export function show(win) {
 	hook(win, 'focus');
 }
 
+/* The question (a modal sheet) open in the window */
+const questionIn = win => win.body.querySelector('[aria-modal="true"]');
+
 /* DOM focus on the window itself (true), or into the question open in it (false): Esc must reach that one */
 function focusWindow(win) {
-	const question = win.body.querySelector('[aria-modal="true"]');
+	const question = questionIn(win);
 	((question && focusable(question)[0]) ?? win.el).focus({ preventScroll: true });
 	return !question;
 }
@@ -890,17 +935,30 @@ export function unminimize(win) {
 
 /**
  * Closes a window. The kind's beforeClose(win) may veto (false) or decide
- * later (a Promise of a boolean); { force: true } skips it.
- * Returns true when the window is gone now.
+ * later (a Promise of a boolean) — until then closing again asks no second
+ * time; { force: true } skips it. Returns true when the window is gone now.
  */
 export function close(win, { force = false } = {}) {
-	if (!win || wins.get(win.app.id) !== win) return false;
+	if (!win || !isOpen(win)) return false;
+	if (!force && win.closing) {
+		/* The question is still there: back to it with the focus (Esc must reach it) */
+		if (questionIn(win)) show(win);
+		return false;
+	}
 	if (!force && !win.pending && typeof win.def.beforeClose === 'function') {
 		const ok = hook(win, 'beforeClose');
 		if (ok === false) return false;
 		if (ok && typeof ok.then === 'function') {
-			ok.then(r => { if (r !== false) close(win, { force: true }); },
-				err => report(`beforeClose of '${win.app.id}'`, err));
+			win.closing = true;
+			ok.then(r => {
+				win.closing = false;
+				if (r !== false) close(win, { force: true });
+			}, err => {
+				win.closing = false;
+				report(`beforeClose of '${win.app.id}'`, err);
+			});
+			/* Nobody sees a question in a minimised window */
+			if (win.min) show(win);
 			return false;
 		}
 	}
@@ -908,6 +966,7 @@ export function close(win, { force = false } = {}) {
 	decorate(win, 'unwire');
 	hook(win, 'unmount');
 	wins.delete(win.app.id);
+	if (tracked?.win === win) tracked.stop();
 	const top = active === win ? focusTop() : null;
 	emit('window:close', { win });
 	/* After the event: the dock has dropped the tile of an app that is not pinned by then */
@@ -944,7 +1003,9 @@ export function relabel() {
 			w.controls.querySelector(cls)?.setAttribute('aria-label', t(key));
 		}
 		decorate(w, 'relabel');
-		if (typeof w.def.relabel === 'function') hook(w, 'relabel');
+		w.body.querySelector(':scope > .win-loading')?.setAttribute('aria-label', t('core.loading'));
+		/* While the window code loads there is no hook to do it: the title is the app's name */
+		if (!w.pending && typeof w.def.relabel === 'function') hook(w, 'relabel');
 		else setTitle(w, null);
 	}
 	syncDocTitle();
@@ -1105,13 +1166,18 @@ export const topZ = () => zTop;
 
 const appName = win => registry.name(win.app);
 
-/** Layout items for one window: minimise, zoom, left, right (title-bar context menu, Window menu). */
+/** Layout items for one window: minimise, zoom, move, resize, left, right (title-bar context menu, Window menu). */
 function layoutItems(win) {
 	const free = !!win && !isCompact() && !win.app.fixed;
+	const arrange = service('arrange');
 	return [
 		{ label: t('wm.minimize'), disabled: !win || win.min, run: () => minimize(win) },
 		...(isCompact() ? [] : [
 			{ label: t('wm.zoom'), disabled: !free, checkbox: true, checked: !!win?.max, run: () => toggleMax(win) },
+			...(arrange ? [
+				{ label: t('wm.move'), disabled: !win, run: () => arrange.move(win) },
+				{ label: t('wm.resize'), disabled: !free, run: () => arrange.resize(win) }
+			] : []),
 			{ label: t('wm.tileLeft'), disabled: !free, radio: true, checked: win?.tile === 'left', run: () => snapTo(win, 'left') },
 			{ label: t('wm.tileRight'), disabled: !free, radio: true, checked: win?.tile === 'right', run: () => snapTo(win, 'right') }
 		])

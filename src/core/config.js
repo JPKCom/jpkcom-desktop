@@ -393,10 +393,25 @@ export function validateConfig(cfg, warn = () => {}) {
 	fix('ui.compactQuery', str);
 	fix('wm.minSize', pair);
 	fix('wm.defaultSize', pair);
+	/* the window functions calculate with these (a '10px' makes every sum NaN, and the browser drops the
+	   whole declaration); wm.snapEdge, wm.tileMenu, session and overview are cleaned where they are used */
+	for (const k of ['gap', 'cascade', 'doubleTapMs']) fix(`wm.${k}`, v => Number.isFinite(v) && v >= 0);
+	fix('wm.snap', bool);
+	for (const k of ['allow', 'sandbox']) fix(`wm.iframe.${k}`, v => v === null || typeof v === 'string');
 	fix('session.maxWindows', posInt);
 	fix('boot.enabled', bool);
 	fix('boot.ms', v => Number.isFinite(v) && v >= 0);
 	fix('dock.size', v => ['small', 'medium', 'large'].includes(v));
+	fix('dock.magnify', bool);
+	fix('dock.pins', v => v === null || Array.isArray(v));
+	fix('dock.max', v => Number.isInteger(v) && v > 0);
+	fix('desktop.icons', bool);
+	fix('power.shutdownUrl', v => v === null || text(v));
+	/* the ranges of sw.js cleanConfig(), which reads the raw file and falls back without a message */
+	fix('pwa.enabled', bool);
+	fix('offline.maxPages', v => Number.isInteger(v) && v >= 0 && v <= 1000);
+	fix('offline.timeoutMs', v => Number.isInteger(v) && v >= 500 && v <= 60000);
+	fix('offline.fastStart', bool);
 
 	for (const k of ['modules', 'apps']) {
 		fix(k, v => Array.isArray(v));

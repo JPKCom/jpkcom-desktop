@@ -61,3 +61,32 @@ export function shiftMonth({ y, m }, delta) {
 	const d = new Date(y, m + delta, 1);
 	return { y: d.getFullYear(), m: d.getMonth() };
 }
+
+/* Letters (with their marks) that fit a column of the weekday row */
+const MAX_WEEKDAY = 4;
+const letters = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null;
+const lengthOf = text => (letters ? [...letters.segment(text)].length : [...text].length);
+
+/** A trailing abbreviation dot does not fit the narrow column: 'Mo.' → 'Mo' */
+export const weekdayText = name => name.replace(/\.$/, '');
+
+/**
+ * The Intl weekday form for the whole row: 'short', or 'narrow' when one of the seven short
+ * names is too long for its column (Arabic and Persian write the full name, Portuguese 'segunda').
+ */
+export const weekdayStyle = names => (names.some(n => lengthOf(weekdayText(n)) > MAX_WEEKDAY) ? 'narrow' : 'short');
+
+/* Calendars whose months and days are the Gregorian ones; at most the year is counted differently */
+const GRID_CALENDARS = new Set(['gregory', 'iso8601', 'buddhist', 'japanese', 'roc']);
+
+/**
+ * The month grid is Gregorian. The Intl calendar for the dates around it: null = the locale's own
+ * fits, 'gregory' = the locale counts other months (Persian, Islamic, Hebrew …).
+ */
+export function gridCalendar(locale) {
+	try {
+		return GRID_CALENDARS.has(new Intl.DateTimeFormat(locale).resolvedOptions().calendar) ? null : 'gregory';
+	} catch {
+		return null;
+	}
+}

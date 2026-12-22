@@ -7,7 +7,8 @@ import { readFileSync } from 'node:fs';
 import { zoneAt, cleanEdge } from '../src/wm/snap.js';
 import { cleanTileMenu } from '../src/wm/tilemenu.js';
 import { cleanOverview, overviewGrid, overviewMove } from '../src/wm/overview.js';
-import { shownRect, resizedRect } from '../src/wm/wm.js';
+import { stepped, heldKeys } from '../src/wm/arrange.js';
+import { shownRect, resizedRect, movedRect } from '../src/wm/wm.js';
 import { readSession, entryOf, validSession, validKeep, MAX_STATE, cleanSession, topmost } from '../src/wm/session.js';
 
 /* ---------- snap ---------- */
@@ -69,6 +70,59 @@ test('geometry: resizedRect — the opposite edge stays, limits at the workspace
 	assert.deepEqual(out, { x: 0, y: 0, w: 1000, h: 700 });
 	assert.deepEqual(resizedRect({ x: -200, y: 0, w: 900, h: 300 }, 'e', 300, 0, ws, min), { x: 0, y: 0, w: 1000, h: 300 });
 	for (const dir of ['n', 'e', 's', 'w', 'ne', 'nw', 'se', 'sw']) assert.deepEqual(resizedRect(r, dir, 0, 0, ws, min), r, dir);
+});
+
+test('geometry: the title bar stays above the dock (ws.free) — shown, moved and pulled at the top edge', () => {
+	const ws = { w: 1280, h: 768, free: 690 };
+	assert.deepEqual(shownRect({ x: 460, y: 728, w: 360, h: 500 }, ws), { x: 460, y: 650, w: 360, h: 500 }, 'a stored position behind the dock');
+	assert.equal(shownRect({ x: 460, y: 728, w: 360, h: 500 }, ws, true).y, 650, 'a fixed window too');
+	const r = Object.freeze({ x: 200, y: 100, w: 400, h: 300 });
+	assert.deepEqual(movedRect(r, 30, -20, ws), { x: 230, y: 80, w: 400, h: 300 });
+	assert.deepEqual(movedRect(r, 5000, 5000, ws), { x: 1180, y: 650, w: 400, h: 300 });
+	assert.deepEqual(movedRect(r, -5000, -5000, ws), { x: -300, y: 0, w: 400, h: 300 });
+	assert.equal(movedRect(r, 0, 5000, { w: 1280, h: 768 }).y, 728, 'no dock: the whole workspace');
+	assert.equal(resizedRect({ x: 200, y: 600, w: 400, h: 400 }, 'n', 0, 5000, ws, [280, 100]).y, 650);
+});
+
+test('arrange: stepped — the far edge moves, at the end of the room the near one gives way', () => {
+	assert.deepEqual(stepped(100, 400, 20, 280, 1000), [100, 420]);
+	assert.deepEqual(stepped(100, 400, -20, 280, 1000), [100, 380]);
+	assert.deepEqual(stepped(100, 290, -20, 280, 1000), [100, 280], 'the minimum');
+	assert.deepEqual(stepped(590, 400, 20, 280, 1000), [580, 420], 'up to the edge, the rest at the near side');
+	assert.deepEqual(stepped(0, 1000, 20, 280, 1000), [0, 1000], 'all of the room: nothing changes');
+	assert.deepEqual(stepped(700, 600, 20, 280, 1000), [680, 620], 'partly outside: grows inwards');
+	assert.deepEqual(stepped(700, 600, -20, 280, 1000), [700, 580], '… and shrinks by one step, not to the edge');
+	assert.deepEqual(stepped(-100, 500, 20, 280, 1000), [-100, 520]);
+	assert.deepEqual(stepped(0, 200, -20, 280, 200), [0, 200], 'narrower than the minimum already (a tiny workspace)');
+});
+
+test('arrange: heldKeys — repeats of the Enter or Esc that opened or closed the bar go no further', () => {
+	let held = heldKeys();
+	assert.equal(held('Enter', false, false), false, 'pressed on the menu item: the bar opens');
+	assert.equal(held('Enter', true, true), true, 'still held: the bar stays');
+	assert.equal(held('Enter', true, false), true, 'closed by something else meanwhile');
+	assert.equal(held('Enter', false, true), false, 'pressed again: the bar closes');
+	assert.equal(held('Enter', true, false), true, 'still held: nothing reaches the window');
+	assert.equal(held('Enter', false, false), false, 'the next press is the window\'s');
+	assert.equal(held('Enter', true, false), false, '… and so are its repeats');
+	assert.equal(held('Escape', false, true), false);
+	assert.equal(held('Escape', true, false), true);
+	held = heldKeys();
+	assert.equal(held('Enter', true, false), false, 'held since before');
+	assert.equal(held('ArrowLeft', true, true), false, 'arrows repeat');
+});
+
+test('window controls: what a button lacks to 24px is made up for — the middle one on both sides, the outer ones outwards', () => {
+	const css = readFileSync(new URL('../src/wm/wm.css', import.meta.url), 'utf8');
+	assert.match(css, /--wc-lack: calc\(max\(24px, var\(--wc-box-w\)\) - var\(--wc-box-w\)\);/);
+	assert.match(css, /&\.wc-min \{\s*z-index: 1;\s*&::after \{\s*inset-inline: calc\(var\(--wc-lack\) \/ -2\);/, 'half on each side, above its neighbours');
+	/* half of it is covered by the middle one: the whole and that half again, outwards */
+	assert.match(css, /&\.wc-close::after \{\s*inset-inline-start: calc\(var\(--wc-lack\) \* -1\.5\);/);
+	assert.match(css, /&\.wc-max::after \{\s*inset-inline-end: calc\(var\(--wc-lack\) \* -1\.5\);/);
+	/* controls at the end of the bar run the other way */
+	const right = css.slice(css.indexOf(':root[data-wc="right"]'), css.indexOf(':root[data-wc-style="minimal"]'));
+	assert.match(right, /\.wc\.wc-close::after \{\s*inset-inline: 0 calc\(var\(--wc-lack\) \* -1\.5\);/);
+	assert.match(right, /\.wc\.wc-max::after \{\s*inset-inline: calc\(var\(--wc-lack\) \* -1\.5\) 0;/);
 });
 
 test('spinner: no animation runs behind a loaded page', () => {
@@ -160,7 +214,8 @@ const APPS = {
 	calc: { id: 'calc', kind: 'app', fixed: true },
 	launcher: { id: 'launcher', kind: 'launcher' },
 	gh: { id: 'gh', kind: 'link' },
-	dropped: { id: 'dropped', kind: 'image', transient: true }
+	dropped: { id: 'dropped', kind: 'image', transient: true },
+	secret: { id: 'secret', kind: 'collection', private: true }
 };
 const ctx = (extra = {}) => ({
 	max: 20,
@@ -182,11 +237,11 @@ test('session: shape check and the restore switch', () => {
 	assert.equal(readSession([1, 2], ctx()), null);
 });
 
-test('session: only known apps that can open, once each, no launcher/link/transient', () => {
+test('session: only known apps that can open, once each, no launcher/link/transient/private', () => {
 	const s = readSession({
 		v: 1, active: 'notes',
 		wins: [
-			{ id: 'ghost' }, { id: 'notes' }, { id: 'notes' }, { id: 'launcher' }, { id: 'gh' }, { id: 'dropped' },
+			{ id: 'ghost' }, { id: 'notes' }, { id: 'notes' }, { id: 'launcher' }, { id: 'gh' }, { id: 'dropped' }, { id: 'secret' },
 			{ id: 'Bad Id' }, null, 'x', { id: 'about' }
 		]
 	}, ctx());

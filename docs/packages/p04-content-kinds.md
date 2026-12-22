@@ -32,7 +32,8 @@ app leaves the registry on `'window:close'` (also when it was closed before its 
 i18n namespaces: `reader`, `viewer`, `catalog` (`locales/{en,de}/…`). Common words (Back, Forward,
 Reload, Open in new tab, Loading, Download, Search, No results, the item count, Open) come from `core`.
 Storage keys: none (state lives in the session through `serialize`/`restore`).
-Tests: `tests/p04-reader.test.mjs`, `tests/p04-viewer.test.mjs`, `tests/p04-catalog.test.mjs`.
+Tests: `tests/p04-reader.test.mjs`, `tests/p04-viewer.test.mjs`, `tests/p04-catalog.test.mjs`; the sanitiser's
+walk over a parsed page needs a real DOM: `tests/browser/reader-sanitize.mjs` (ARCHITECTURE §22).
 
 ---
 
@@ -108,8 +109,12 @@ pages natively, without an iframe:
    - URLs are re-resolved against the page through `router.resolveUrl` (`config.site.hosts` count as this
      origin) and checked: links `http(s)`/`mailto`/`tel`, media `http(s)` (images also `data:image/…`
      raster), `cite` `http(s)`, SVG references only inside the page. `srcset` is split as browsers do (a
-     comma inside a URL belongs to it). Overlong values go: `srcset` above 20 000 characters, an SVG
-     value with `url()` above 1000. Links to other origins get
+     comma inside a URL belongs to it). Browsers parse `fill`, `stroke`, `clip-path`, `mask` and
+     `marker-*` as CSS, so these keep only `url(#id)`, plain words and colours, common colour
+     functions, the basic shapes `circle()`, `ellipse()`, `inset()`, `polygon()`, `rect()` and `xywh()`, `calc()`, `min()`,
+     `max()`, `clamp()` and `var()`; a value with a `\` (escapes are never decoded), a quote outside `url()` or any
+     other function (`image-set()`, `src()`, `path()`, `shape()`, gradients …) goes. Overlong values go: `srcset` above 20 000 characters,
+     one of those SVG values with a function above 1000. Links to other origins get
      `target=_blank rel="noopener noreferrer"`; images `loading=lazy decoding=async`; `<pre>` becomes a
      dark island (`data-island="dark"`).
 5. **import** node by node (`document.importNode`), then the kept code colours (step 4). Before that, every heading moves **two levels down**
@@ -134,7 +139,9 @@ the `.win-loading` spinner.
   with the browser.
 - **Language switch** (`relabel`): the page's `<link rel="alternate" hreflang>` for the new language
   (exact code, then the same base language; same origin only, never the desktop itself); else, while the app's start page is shown
-  and the app has a `{ lang: url }` map, the start page of the new language. Button labels relabel;
+  and the app has a `{ lang: url }` map, the start page of the new language. While a page is on its way, it is the one that counts: a start page
+  still loading gives way to the one of the new language, any other page arrives first and then follows its
+  alternate. Button labels relabel;
   a window without a page title (none found, still loading, an error) shows the app name in the new
   language.
 - Hooks: `serialize → { scroll }` (the target position while loading), `restore({ scroll })` (validated,
@@ -181,7 +188,7 @@ values the Reader keeps from the page.
   dropped on its window. PNG, JPEG, GIF, WebP, AVIF, SVG, BMP, ICO; at most 50 MB.
 - Info bar (`ti-info-circle`, Mod+I, `aria-pressed`, `aria-controls`): name, format (+ MIME type; "· vector
   graphic" for SVG), dimensions (SVG: the file's own `width`/`height` in px or its `viewBox`, not the
-  browser's 150/300 px fallback; raster: decoded pixels), aspect ratio (`16:9`, else `n:1`), megapixels (two significant digits below 1 MP: `0.0031 MP`, `util.js` `megapixelFormat()`),
+  browser's 150/300 px fallback; an attribute above 100 characters does not count; raster: decoded pixels), aspect ratio (`16:9`, else `n:1`), megapixels (two significant digits below 1 MP: `0.0031 MP`, `util.js` `megapixelFormat()`),
   file size (+ exact bytes), modified (File date or `Last-Modified`), source (path or "File from this device").
   Facts come from the `File`, else from one same-origin fetch (`Desk.net.request(url, { read: 'blob',
   maxBytes: 50 MB, onHeaders })`: timeout and size limit cover the body; the date comes from `onHeaders`).
@@ -211,9 +218,10 @@ values the Reader keeps from the page.
   language on every language switch.
 
 Contribution `files.image` (drop handler for the shell, P2): `{ label: '@viewer.dropLabel' ("images in the
-image viewer", for the overlay's "Opens {list}"), icon, accept, mime, multiple: true, max: 9, open(files, ctx) }` — `multiple` makes the shell hand over all pictures of a drop at once. `open`
+image viewer", for the overlay's "Opens {list}"), icon, accept, mime, multiple: true, max(ctx), open(files, ctx) }` — `multiple` makes the shell hand over all pictures of a drop at once. `open`
 takes a `File`, a list or an array; the first picture dropped on a `.win-viewer` window (`ctx.target`)
-opens there, every other one (at most 8) in a window of its own; it returns whether at least one opened.
+opens there, every other one (at most 8) in a window of its own — `max(ctx)` is 9 in that case, else 8, and the
+shell names the pictures above it; it returns whether at least one opened.
 Pictures over 50 MB are refused with an announced message. Without a `drop` service the viewer window
 accepts dropped files itself.
 
@@ -256,7 +264,7 @@ kind `collection`, `app.collection = id`).
   `docs` should be a page (the Catalog opens it); the text twin for the terminal is `man` (ARCHITECTURE §7).
 - Redraws on `'apps:change'` (vault unlock, modules) once per batch, keeping selection and focus; on a
   language switch (`relabel`).
-- Hooks: `serialize → { section }` (when not "All"), `restore` (validated id), `menu` (Open — "Open in
+- Hooks: `serialize → { section }` (when not "All" and not a `private` group, ARCHITECTURE §7), `restore` (validated id), `menu` (Open — "Open in
   new tab" for links, whose 'tab' action is then not listed again —, the actions, the web button),
   `unmount` (removes the listener).
 

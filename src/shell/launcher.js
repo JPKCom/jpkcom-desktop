@@ -15,7 +15,8 @@
 import { config } from '../core/config.js';
 import { emit, on } from '../core/bus.js';
 import { reduceMotion } from '../core/env.js';
-import { t } from '../core/i18n.js';
+import { fold } from '../core/text.js';
+import { t, i18n } from '../core/i18n.js';
 import { h, markLang } from '../core/dom.js';
 import { icon, tile } from '../core/icons.js';
 import { registry } from '../core/registry.js';
@@ -25,14 +26,20 @@ import { get as service } from '../core/services.js';
 const SELF = 'launcher';
 
 /**
- * The apps matching a query (lower-cased) in name or description. Pure
- * (exported for tests): name(app) and desc(app) resolve the texts.
+ * The apps matching a query in name or description — folded like everywhere else
+ * (core/text.js: 'uber' finds 'Über'), with the rules of locale, the desktop's
+ * language, never the browser's: a Turkish one would turn 'Image' into 'ımage'.
+ * Pure (exported for tests): name(app) and desc(app) resolve the texts.
  */
-export function filterApps(apps, query, { name = a => a.name ?? '', desc = a => a.desc ?? '' } = {}) {
-	const q = String(query ?? '').trim().toLocaleLowerCase();
+export function filterApps(apps, query, { name = a => a.name ?? '', desc = a => a.desc ?? '', locale } = {}) {
+	const q = fold(query, locale).trim();
 	if (!q) return apps;
-	return apps.filter(app => `${name(app)} ${desc(app)}`.toLocaleLowerCase().includes(q));
+	return apps.filter(app => fold(`${name(app)} ${desc(app)}`, locale).includes(q));
 }
+
+/* A key of an input method that is still composing a word: it is not meant for the launcher.
+   Safari reports the Enter that ends the composition with isComposing false, but as key code 229 */
+const composing = e => e.isComposing || e.keyCode === 229;
 
 let el = null;
 let search = null;
@@ -62,7 +69,7 @@ const title = () => {
 const items = () => (grid ? [...grid.querySelectorAll('.launcher-item')] : []);
 
 function visible() {
-	return filterApps(entries(), query, { name: a => registry.name(a), desc: a => registry.desc(a) });
+	return filterApps(entries(), query, { name: a => registry.name(a), desc: a => registry.desc(a), locale: i18n.locale() });
 }
 
 function renderGrid() {
@@ -140,6 +147,7 @@ export function open(q = '') {
 	});
 
 	search.addEventListener('keydown', e => {
+		if (composing(e)) return;
 		if (e.key === 'Enter') {
 			e.preventDefault();
 			const first = items()[0];
@@ -159,6 +167,7 @@ export function open(q = '') {
 	});
 
 	el.addEventListener('keydown', e => {
+		if (composing(e)) return;
 		const btn = e.target.closest('.launcher-item');
 		if (e.key === 'Escape') {
 			e.preventDefault();

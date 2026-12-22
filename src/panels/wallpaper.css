@@ -6,6 +6,13 @@
 
 	.wp-panel {
 
+		/* One long word in some languages: it breaks on a narrow window instead of widening the panel */
+		h2 {
+			overflow-wrap: anywhere;
+			-webkit-hyphens: auto;
+			hyphens: auto;
+		}
+
 		h3 {
 			margin: 22px 0 10px;
 			color: var(--text-2);

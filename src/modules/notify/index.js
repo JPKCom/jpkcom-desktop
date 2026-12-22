@@ -6,7 +6,7 @@
    what is new since the last visit:
 
    - first visit: the latest article; later: everything newer than the last one
-     announced (remembered per feed language); more than config.notify.maxBanners
+     announced (remembered per feed language, with the articles of that very date); more than config.notify.maxBanners
      fold into a summary banner ("And 4 more new articles")
    - banners go through the notifications service (Desk.notifyBanner, shell); they
      open the article in config.notify.app (else wherever the router sends the URL)
@@ -20,11 +20,13 @@
 
    config.notify: { feeds, app, hideMs, maxBanners, pathPrefix, label } — pathPrefix (relative to
    the installation root) limits the items to one part of the site.
+   The feed is read once per page and language. A read that failed is made good when the browser is
+   online again; there is no polling — Desk.notify.check() asks the server every time.
    Service 'notify': check(banners = true), clear(), enabled(), setEnabled(on), items().
    Emits 'notify:new' { items } when a check finds articles that were not announced yet. */
 
 import Desk from '../../core/api.js';
-import { parseFeed, cleanSeen, newsOf, bannerPlan, daysAgo, feedFor, routedAppOf, appFor, commonApp, homeFor, cleanLabel, metaFor } from './core.js';
+import { parseFeed, cleanSeen, markItems, newsOf, bannerPlan, daysAgo, feedFor, routedAppOf, appFor, commonApp, homeFor, cleanLabel, metaFor } from './core.js';
 
 const SEEN = 'feed';
 const ON = 'notify';
@@ -39,6 +41,7 @@ const loading = new Map();  // feed code → Promise
 const fresh = new Map();    // feed code → Set of paths that are new on this visit
 const handles = new Set();  // open banners
 const warned = new Set();
+let missed = null;          // the banners flag of a check whose feed could not be read, or null
 
 const enabled = () => Desk.store.flag(ON, true);
 const hasFeeds = () => Object.keys(cfg.feeds).length > 0;
@@ -48,11 +51,10 @@ const currentFeed = () => feedFor(cfg.feeds, Desk.i18n.chain());
 
 const readSeen = () => Desk.store.getJson(SEEN, cleanSeen, {});
 
-function markSeen(code, ms) {
+function markSeen(code, items) {
 	const v = readSeen();
-	if (v[code] >= ms) return;
-	v[code] = ms;
-	Desk.store.setJson(SEEN, v);
+	const next = markItems(v, code, items);
+	if (next !== v) Desk.store.setJson(SEEN, next);
 }
 
 /* ---------- Loading ---------- */
@@ -74,13 +76,14 @@ function feedUrl(path) {
 	return url;
 }
 
-function load(feed) {
-	if (feeds.has(feed.code)) return Promise.resolve(feeds.get(feed.code));
+/* again: ask the server although the feed is there (a request under way is shared; one that fails keeps the list) */
+function load(feed, again = false) {
+	if (!again && feeds.has(feed.code)) return Promise.resolve(feeds.get(feed.code));
 	if (loading.has(feed.code)) return loading.get(feed.code);
 	const url = feedUrl(feed.path);
 	if (!url) return Promise.resolve([]);
 	const prefix = cfg.pathPrefix ? new URL(cfg.pathPrefix, Desk.env.root).pathname : null;
-	const p = Desk.net.getJson(url.href, { accept: 'application/feed+json, application/json' })
+	const p = Desk.net.getJson(url.href, { accept: 'application/feed+json, application/json', cache: again ? 'no-cache' : 'default' })
 		.then(data => {
 			const items = parseFeed(data, {
 				resolve: raw => Desk.router.resolveUrl(raw, url.href),
@@ -124,15 +127,15 @@ const bannerMeta = id => metaFor(id, {
 	join: (site, app) => Desk.t('notify.meta', { site, app })
 });
 
-function when(ms) {
+function when(ms, fmtDate) {
 	const days = daysAgo(ms);
 	if (days === 0) return Desk.t('core.today');
 	if (days === 1) return Desk.t('core.yesterday');
 	const sameYear = new Date(ms).getFullYear() === new Date().getFullYear();
-	return Desk.i18n.fmtDate(ms, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) });
+	return fmtDate(ms, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) });
 }
 
-const stamp = ms => Desk.h('time', { datetime: new Date(ms).toISOString(), text: when(ms) });
+const stamp = (ms, fmtDate = Desk.i18n.fmtDate) => Desk.h('time', { datetime: new Date(ms).toISOString(), text: when(ms, fmtDate) });
 
 /* ---------- Banners ---------- */
 
@@ -151,21 +154,24 @@ function clear() {
 	handles.clear();
 }
 
-async function check(banners = true) {
+async function check(banners = true, again = false) {
 	const feed = currentFeed();
 	if (!feed) return;
 	const lang = Desk.lang();
 	let items;
 	try {
-		items = await load(feed);
+		items = await load(feed, again);
+		missed = null;
 	} catch (err) {
+		if (!feeds.has(feed.code)) missed = banners;
 		if (Desk.config.debug) console.warn(`[notify] feed '${feed.path}':`, err);
 		return;
 	}
 	if (!items.length || lang !== Desk.lang()) return;
-	const news = newsOf(items, readSeen()[feed.code]);
-	if (!fresh.has(feed.code)) fresh.set(feed.code, new Set(news.map(x => x.path)));
-	markSeen(feed.code, items[0].date);
+	const seen = readSeen();
+	const news = newsOf(items, seen[feed.code], seen.paths?.[feed.code]);
+	fresh.set(feed.code, new Set([...fresh.get(feed.code) ?? [], ...news.map(x => x.path)]));
+	markSeen(feed.code, items);
 	Desk.calendar?.redraw?.();
 	if (!news.length) return;
 	Desk.emit('notify:new', { items: news.map(x => ({ ...x })) });
@@ -187,6 +193,12 @@ async function check(banners = true) {
 	}
 }
 
+/* The connection is back: a feed that could not be read is asked for once more */
+function online() {
+	const feed = currentFeed();
+	if (missed !== null && feed && !feeds.has(feed.code)) check(missed);
+}
+
 function setEnabled(on) {
 	Desk.store.setFlag(ON, on);
 	if (!on) clear();
@@ -195,7 +207,7 @@ function setEnabled(on) {
 
 /* ---------- Calendar: the notification centre ---------- */
 
-function section({ close }) {
+function section({ close, fmtDate }) {
 	const feed = currentFeed();
 	const items = feed ? feeds.get(feed.code) : null;
 	if (!items?.length) return null;
@@ -214,7 +226,7 @@ function section({ close }) {
 			h('span', { class: isNew(it) ? 'cal-news-dot is-new' : 'cal-news-dot', 'aria-hidden': 'true' }),
 			h('span', { class: 'cal-news-name', text: it.title }),
 			isNew(it) ? h('span', { class: 'visually-hidden', text: ` ${t('core.newMark')}` }) : null,
-			stamp(it.date))))));
+			stamp(it.date, fmtDate))))));
 }
 
 /* ---------- Settings → General ---------- */
@@ -294,7 +306,7 @@ export default {
 	setup(desk) {
 		cfg = desk.modules.config('notify') ?? cfg;
 		desk.provide('notify', Object.freeze({
-			check: (banners = true) => check(banners),
+			check: (banners = true) => check(banners, true),
 			clear,
 			enabled,
 			setEnabled,
@@ -302,6 +314,7 @@ export default {
 		}));
 		/* News after the boot screen, not on top of it */
 		desk.on('desk:ready', () => setTimeout(() => check(true), 1800));
+		addEventListener('online', online);
 		desk.on('calendar:open', clear);
 		/* Language switch: banners of the old language go, the new feed fills the calendar */
 		desk.on('lang:change', () => {

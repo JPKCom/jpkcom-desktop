@@ -126,6 +126,21 @@ test('server snippets: no expiry inherited from a parent configuration on the co
 	}
 });
 
+test('server snippets: a missing image is not cached for a day (static-web-server cannot tell: it says so)', () => {
+	const caddy = active(read('docs/server/Caddyfile'), '#').join('\n');
+	assert.match(caddy, /handle_errors \{[^}]*\n\t\theader Cache-Control "no-cache"\n/);
+	/* nginx: add_header without "always" leaves error answers alone; the security headers need it */
+	assert.match(active(read('docs/server/nginx.conf'), '#').join('\n'), /add_header Cache-Control \$desk_cache_control;/);
+	assert.match(read('docs/server/static-web-server.toml'), /cannot depend on the status/);
+});
+
+test('nginx.conf names the version its http2 line needs, at its head and in the guides', () => {
+	const nginx = read('docs/server/nginx.conf');
+	assert.match(nginx, /^\thttp2 on;$/m);
+	assert.match(nginx.slice(0, nginx.indexOf('\nmap ')), /nginx 1\.25\.1\+/);
+	for (const f of ['docs/deploy.md', 'README.md', 'README.de.md']) assert.match(read(f), /nginx\s+1\.25\.1\+/, f);
+});
+
 test('README.md and README.de.md carry the server snippets unchanged', () => {
 	for (const readme of ['README.md', 'README.de.md']) {
 		const text = read(readme);
@@ -244,6 +259,21 @@ test('shipped docs: no third-party product wording, no local paths, no site-spec
 /* ---------- Manifest and icons ---------- */
 
 const manifest = JSON.parse(read('manifest.webmanifest'));
+
+test('index.html: the link preview says what the page says; address and picture are left to the site', () => {
+	const html = read('index.html');
+	const live = html.replace(/<!--[^]*?-->/g, '');
+	const og = Object.fromEntries([...live.matchAll(/<meta property="og:([a-z]+)" content="([^"]*)">/g)].map(m => [m[1], m[2]]));
+	assert.equal(og.type, 'website');
+	assert.equal(og.title, /<title>([^<]*)<\/title>/.exec(live)[1]);
+	assert.equal(og.description, /<meta name="description" content="([^"]*)">/.exec(live)[1]);
+	for (const p of ['url', 'image']) {
+		/* an example in a comment until a site fills them in — absolute, never the shipped brand icons */
+		assert.ok(html.includes(`<meta property="og:${p}" content="https://`), `og:${p}`);
+		if (og[p]) assert.ok(!/example\.org|assets\/icons/.test(og[p]), `og:${p}: ${og[p]}`);
+		assert.ok(read('docs/deploy.md').includes(`og:${p}`), `deploy.md §11 lists og:${p}`);
+	}
+});
 
 /** PNG width and height from the IHDR chunk */
 function pngSize(file) {

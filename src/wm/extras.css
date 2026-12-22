@@ -1,8 +1,9 @@
-/* JPKCom Desktop — window manager extras: snap preview, tile menu, window overview — © Jean Pierre Kolb — MIT License
+/* JPKCom Desktop — window manager extras: snap preview, tile menu, move and resize bar, window overview — © Jean Pierre Kolb — MIT License
 
    Markup:
      #windows > .snap-preview(.is-on)          snap.js — geometry and z-index set through CSSOM
      body > .tilemenu[role=group] > button.tilemenu-btn   tilemenu.js — left/top set through CSSOM
+     body > .arrange[role=application] > .arrange-title, .arrange-hint, .arrange-btns   arrange.js — left/top set through CSSOM
      #windows > .overview-dim(.is-on)          overview.js — the dimmed desktop behind the windows
      body > .overview-labels(.is-on) > .overview-label    window titles under the scaled windows
      body.is-overview, .win.is-picked, --xs    the overview is open; the selected window; its scale */
@@ -74,9 +75,61 @@
 		}
 	}
 
+	/* ---------- Move and resize without dragging (Window menu) ---------- */
+
+	.arrange {
+		position: absolute;
+		z-index: var(--z-tilemenu);
+		box-sizing: border-box;
+		max-width: min(420px, calc(100vw - 12px));
+		padding: 10px 12px;
+		border-radius: var(--radius-tilemenu);
+		background: var(--glass-strong);
+		-webkit-backdrop-filter: var(--glass-backdrop);
+		backdrop-filter: var(--glass-backdrop);
+		box-shadow: var(--shadow-tilemenu);
+		color: var(--text);
+		font-size: 13px;
+		text-align: center;
+
+		/* It takes the focus when it opens; the buttons in it show their own ring */
+		&:focus-visible {
+			outline: 2px solid var(--focus);
+			outline-offset: 1px;
+		}
+	}
+
+	.arrange-title {
+		margin: 0;
+		font-weight: 600;
+	}
+
+	.arrange-hint {
+		margin: 2px 0 8px;
+		color: var(--text-2);
+		font-size: 12px;
+	}
+
+	.arrange-btns {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+
+		/* Physical directions: ← ↑ ↓ → in this order in every language */
+		direction: ltr;
+
+		.btn {
+			min-height: 28px;
+			margin-inline-start: 4px;
+		}
+	}
+
 	@media (forced-colors: active) {
 
-		.tilemenu {
+		.tilemenu,
+		.arrange {
 			border: 1px solid CanvasText;
 		}
 

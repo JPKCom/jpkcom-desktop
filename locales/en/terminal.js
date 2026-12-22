@@ -52,6 +52,7 @@ export default {
 	manMore: 'Full documentation:',
 	files: 'Files: {files}',
 	noFiles: 'This site has no files to print.',
+	cutShort: 'The text goes on; the rest is not shown here.',
 	catUsage: 'cat <file> — for example: cat {example}',
 
 	sudo: '{user} is not in the sudoers file. This incident will be reported.',

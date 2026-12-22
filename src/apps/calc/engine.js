@@ -98,6 +98,7 @@ export const formatExpr = (parts, fmt) => parts.map(p => (isOp(p) ? OPS[p] : for
 export function createCalc() {
 	let tokens = [];        // finished numbers and operators
 	let entry = '';         // the number being typed
+	let fixed = false;      // entry is a finished value (a result, a percentage, from the history): not typed on
 	let evaluated = null;   // after "=": the full expression shown above the result
 	let error = false;
 
@@ -107,20 +108,31 @@ export function createCalc() {
 	function reset() {
 		tokens = [];
 		entry = '';
+		fixed = false;
 		evaluated = null;
 		error = false;
 	}
 
-	/* After "=", typing starts fresh; an operator continues with the result */
-	function fromResult(keepValue) {
+	/* After "=", an operator or the sign continues with the result */
+	function fromResult() {
 		if (!evaluated && !error) return;
 		const v = error ? '' : entry;
 		reset();
-		if (keepValue) entry = v;
+		entry = v;
+		fixed = v !== '';
+	}
+
+	/* Typing starts a new number after a finished value */
+	function startTyping() {
+		if (evaluated || error) reset();
+		else if (fixed) {
+			entry = '';
+			fixed = false;
+		}
 	}
 
 	function digit(d) {
-		fromResult(false);
+		startTyping();
 		const count = entry.replace(/[-.]/g, '').length;
 		if (entry === '0') entry = d;
 		else if (entry === '-0') entry = `-${d}`;
@@ -128,16 +140,17 @@ export function createCalc() {
 	}
 
 	function dot() {
-		fromResult(false);
+		startTyping();
 		if (!entry.includes('.')) entry = `${entry || '0'}.`;
 	}
 
 	function op(o) {
 		if (error) return;
-		fromResult(true);
+		fromResult();
 		if (entry) {
 			tokens.push(entry.replace(/\.$/, ''), o);
 			entry = '';
+			fixed = false;
 		} else if (isOp(tokens.at(-1))) {
 			tokens[tokens.length - 1] = o;
 		} else {
@@ -146,30 +159,41 @@ export function createCalc() {
 	}
 
 	function neg() {
-		fromResult(true);
+		fromResult();
 		if (!entry) entry = '0';
 		entry = entry.startsWith('-') ? entry.slice(1) : `-${entry}`;
 	}
 
 	/* With + or − pending, the percentage refers to the value so far
-	   (200 + 10 % = 220); otherwise it is simply a hundredth */
+	   (200 + 10 % = 220); otherwise it is simply a hundredth. A value so far
+	   that is none (1 ÷ 0) is an error, as with "=" */
 	function percent() {
-		fromResult(true);
+		fromResult();
 		if (!entry) return;
 		const last = tokens.at(-1);
 		const base = last === '+' || last === '-' ? compute(tokens.slice(0, -1)) : 1;
-		entry = canonical((base * Number(entry)) / 100);
+		const v = (base * Number(entry)) / 100;
+		if (!Number.isFinite(v)) {
+			reset();
+			error = true;
+			return;
+		}
+		entry = canonical(v);
+		fixed = true;
 	}
 
+	/* Takes back what was typed; a finished value has no digits to take back (its text may be '5e-7') */
 	function back() {
-		if (evaluated || error) return;
+		if (evaluated || error || fixed) return;
 		entry = entry.slice(0, -1);
 		if (entry === '-') entry = '';
 	}
 
 	function clear() {
-		if (entry && !evaluated) entry = '';
-		else reset();
+		if (entry && !evaluated) {
+			entry = '';
+			fixed = false;
+		} else reset();
 	}
 
 	function equals() {
@@ -204,6 +228,7 @@ export function createCalc() {
 		load(value) {
 			reset();
 			entry = /e/i.test(value) ? canonical(value, false) : canonical(value);
+			fixed = true;
 		},
 		reset,
 		view() {

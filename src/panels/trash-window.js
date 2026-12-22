@@ -5,6 +5,7 @@
    emptying live in trash.js; a change there redraws the open panels (views). */
 
 import Desk from '../core/api.js';
+import { release } from './pure-window.js';
 import { DAYS, views, current, isAsking, confirmEmpty, putBack, purge } from './trash.js';
 
 const { h, t, L, storage } = Desk;
@@ -91,4 +92,4 @@ function renderTrash(win) {
 	return root;
 }
 
-export default { render: renderTrash };
+export default { render: renderTrash, unmount: win => release(views, win) };

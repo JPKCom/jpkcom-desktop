@@ -10,7 +10,8 @@
    Two values show the example site instead of the generic default:
    site.legal (default []) and notify.app (default 'about') — they name apps
    of the example manifest (site/apps.js: imprint, privacy, changelog).
-   `npm run validate` checks such app references against site/apps.js.
+   `npm run validate` checks such app references against site/apps.js, and it names misspelled keys
+   and modules or files that are not there.
 
    Merge rules: objects merge key by key with the defaults; arrays and plain
    values replace them; language maps ({ de: …, en: … }) replace as a whole.

@@ -68,6 +68,12 @@ export default {
 	dropTitle: 'Loslassen zum Öffnen',
 	dropSub: 'Öffnet {list}',
 	dropNope: '„{name}“ lässt sich hier nicht öffnen',
+	dropLeft: { one: '„{name}“ und eine weitere Datei wurden nicht geöffnet', other: '„{name}“ und {n} weitere Dateien wurden nicht geöffnet' },
+	dropLeftMax: {
+		'=0': '„{name}“ wurde nicht geöffnet (höchstens {max} auf einmal)',
+		one: '„{name}“ und eine weitere Datei wurden nicht geöffnet (höchstens {max} auf einmal)',
+		other: '„{name}“ und {n} weitere Dateien wurden nicht geöffnet (höchstens {max} auf einmal)'
+	},
 
 	/* Shut down */
 	powerOff: 'Der Desktop ist ausgeschaltet',

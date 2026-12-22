@@ -14,7 +14,8 @@
 
    Extension point 'calendar' (descriptor field):
      calendar: [{ id, order, render(ctx) → Node | null }]
-     ctx: { view: { y, m } (month shown, m 0-based), today: Date, close(returnFocus), redraw() }
+     ctx: { view: { y, m } (month shown, m 0-based), today: Date, close(returnFocus), redraw(), fmtDate(date, opts) }
+     fmtDate: i18n.fmtDate() in the grid's calendar — for dates that belong to the month shown
      Shipped: holidays (order 0), weather (10), notify (20). A section that throws is skipped.
 
    Keyboard: Esc closes (focus back to the opener), PageUp/PageDown page through the
@@ -24,13 +25,19 @@
    (click into an iframe) or another popover closes it. */
 
 import Desk from '../../core/api.js';
-import { isoWeek, sameDay, columnDay, sampleDay, resolveFirstDay, monthGrid, shiftMonth } from './core.js';
+import { isoWeek, sameDay, columnDay, sampleDay, resolveFirstDay, monthGrid, shiftMonth, weekdayStyle, weekdayText, gridCalendar } from './core.js';
 
 let el = null;
 let opener = null;
 let view = null;   // { y, m }
 let pendingKey = null;   // data-key of a control that was disabled when a redraw wanted to focus it
 let cfg = { firstDay: 'auto', weekNumbers: true };
+
+/* The grid is Gregorian; a language whose own calendar has other months (Persian) gets its dates here that way too */
+function fmtDate(d, opts) {
+	const calendar = gridCalendar(Desk.i18n.locale());
+	return Desk.i18n.fmtDate(d, calendar ? { ...opts, calendar } : opts);
+}
 
 const firstDay = () => resolveFirstDay(cfg.firstDay, Desk.i18n.weekInfo());
 
@@ -62,17 +69,17 @@ function render() {
 	const cols = Array.from({ length: 7 }, (_, i) => columnDay(i, fd));
 	const titleId = 'cal-title';
 
-	/* Weekday names; a trailing abbreviation dot does not fit the narrow column */
+	/* Weekday names, all in the form that fits */
+	const weekdays = weekday => cols.map(wd => i18n.fmtDate(sampleDay(wd), { weekday }));
+	const long = weekdays('long');
+	const names = weekdays(weekdayStyle(weekdays('short'))).map(weekdayText);
 	const head = h('tr', {},
 		weeks ? h('th', { scope: 'col', class: 'cal-wk' }, h('abbr', { title: t('calendar.weekLong'), text: t('calendar.week') })) : null,
-		cols.map(wd => h('th', { scope: 'col', class: weekend.includes(wd) ? 'is-weekend' : null },
-			h('abbr', {
-				title: i18n.fmtDate(sampleDay(wd), { weekday: 'long' }),
-				text: i18n.fmtDate(sampleDay(wd), { weekday: 'short' }).replace(/\.$/, '')
-			}))));
+		cols.map((wd, i) => h('th', { scope: 'col', class: weekend.includes(wd) ? 'is-weekend' : null },
+			h('abbr', { title: long[i], text: names[i] }))));
 
 	const rows = monthGrid(view.y, view.m, fd).map(row => h('tr', {},
-		weeks ? h('th', { scope: 'row', class: 'cal-wk', 'aria-label': t('calendar.weekRow', { week: String(row.week) }) }, String(row.week)) : null,
+		weeks ? h('th', { scope: 'row', class: 'cal-wk', 'aria-label': t('calendar.weekRow', { week: row.week }) }, i18n.fmtNumber(row.week)) : null,
 		row.days.map((d, i) => {
 			const isToday = sameDay(d, today);
 			const hols = holidaysOn(d);
@@ -87,12 +94,12 @@ function render() {
 				isToday ? 'is-today' : ''
 			].filter(Boolean);
 			return h('td', { class: cls.length ? cls : null, 'aria-current': isToday ? 'date' : null, title: holLabel },
-				h('span', { text: String(d.getDate()) }),
+				h('span', { text: i18n.fmtNumber(d.getDate()) }),
 				marks.length ? h('span', { class: 'visually-hidden', text: ` ${t('calendar.marks', { marks: i18n.list(marks, { type: 'unit', style: 'long' }) })}` }) : null);
 		})));
 
 	/* Sections of other modules (holidays, weather, news) */
-	const ctx = Object.freeze({ view: { ...view }, today, close: back => close(back), redraw: () => render() });
+	const ctx = Object.freeze({ view: { ...view }, today, close: back => close(back), redraw: () => render(), fmtDate });
 	const extra = [];
 	for (const s of sections()) {
 		try {
@@ -116,8 +123,8 @@ function render() {
 	el.setAttribute('aria-label', t('calendar.title'));
 	el.replaceChildren(
 		h('p', { class: 'cal-now' },
-			h('span', { text: i18n.fmtDate(today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) }),
-			weeks ? h('span', { class: 'cal-now-wk', text: t('calendar.weekNumber', { week: String(isoWeek(today)) }) }) : null),
+			h('span', { text: fmtDate(today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) }),
+			weeks ? h('span', { class: 'cal-now-wk', text: t('calendar.weekNumber', { week: isoWeek(today) }) }) : null),
 		h('div', { class: 'cal-head' },
 			h('h2', { class: 'cal-title', id: titleId, text: monthLabel() }),
 			h('button', { type: 'button', class: 'cal-btn cal-prev', 'data-key': 'prev', 'aria-label': t('calendar.prevMonth'), title: t('calendar.prevMonth'), onclick: () => page(-1) },
@@ -142,7 +149,7 @@ function render() {
 }
 
 /* The month shown, as the title says it */
-const monthLabel = () => Desk.i18n.fmtDate(new Date(view.y, view.m, 1), { month: 'long', year: 'numeric' });
+const monthLabel = () => fmtDate(new Date(view.y, view.m, 1), { month: 'long', year: 'numeric' });
 
 /* render() rebuilds the whole popover, so a live region in it would be new each time and
    stay silent: a month change by the user is announced through the shared live region

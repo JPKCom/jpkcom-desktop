@@ -41,6 +41,8 @@ test('the de-by example region: dates, notes, since', () => {
 	/* German Unity Day exists since 1990 */
 	assert.ok(!holidaysOf(region, 1989).some(x => x.key === 'germanUnity'));
 	assert.ok(holidaysOf(region, 1990).some(x => x.key === 'germanUnity'));
+	/* Reformation Day: once, in 2017 (since and until name the same year) */
+	assert.deepEqual([2016, 2017, 2018].map(y => holidaysOf(region, y).filter(x => x.key === 'reformationDay').map(x => iso(x.date)).join()), ['', '2017-10-31', '']);
 });
 
 test('two holidays on one day are both kept', () => {

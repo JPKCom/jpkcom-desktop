@@ -290,6 +290,47 @@ test('invalid dictionary entries are dropped, missing files do not throw', async
 	assert.equal(i18n.t('gone.x'), 'gone.x');
 });
 
+test('a language file that failed to load is asked for again by the next use() or setLang(); a loaded one is not', async () => {
+	let online = false;
+	const asked = [];
+	const i18n = createI18n({
+		languages: ['de', 'en'], defaultLang: 'en', warn: () => {},
+		load: async (code, ns) => {
+			asked.push(`${code}/${ns}`);
+			if (code === 'de' && !online) throw new TypeError('Failed to fetch');
+			return { a: `${code} ${ns}` };
+		}
+	});
+	await i18n.use(['core']);
+	assert.equal(await i18n.setLang('de'), true, 'the switch itself does not fail');
+	assert.equal(i18n.t('a'), 'en core');
+	assert.equal(asked.filter(x => x === 'de/core').length, 1, 'one request per switch, not two');
+	online = true;
+	await i18n.setLang('en');
+	await i18n.setLang('de');
+	assert.equal(i18n.t('a'), 'de core');
+	assert.equal(asked.filter(x => x === 'de/core').length, 2);
+	assert.equal(asked.filter(x => x === 'en/core').length, 1, 'a loaded file is kept');
+	await i18n.use(['core']);
+	assert.equal(asked.filter(x => x === 'de/core').length, 2);
+});
+
+test('setLang(): a namespace added while the language loads comes along', async () => {
+	let i18n = null;
+	let late = null;
+	i18n = createI18n({
+		languages: ['de', 'en'], defaultLang: 'en', warn: () => {},
+		load: async (code, ns) => {
+			if (code === 'de' && ns === 'core') late ??= i18n.use(['late']);
+			return { a: `${code} ${ns}` };
+		}
+	});
+	await i18n.use(['core']);
+	await i18n.setLang('de');
+	await late;
+	assert.equal(i18n.t('late.a'), 'de late');
+});
+
 /* With the shipped core strings (locales/<lang>/core.js) */
 async function real(lang) {
 	const i18n = createI18n({

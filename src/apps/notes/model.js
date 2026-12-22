@@ -4,11 +4,15 @@
      { notes: [{ id, text, created, modified }], current: id | null }
    The first non-empty line of a note is its title, the second its preview. */
 
-import { isId, isNum, newId } from '../kit.js';
+import { isId, isNum, isTime, newId } from '../kit.js';
 
-/** One stored note → cleaned, or null */
-export const cleanNote = n => (n && typeof n === 'object' && isId(n.id) && typeof n.text === 'string' && isNum(n.created) && isNum(n.modified)
-	? { id: n.id, text: n.text, created: n.created, modified: n.modified } : null);
+/** One stored note → cleaned, or null. A number no date can hold is replaced by the note's other time
+    (or 0): the text counts, and the window could not show such a date */
+export function cleanNote(n) {
+	if (!n || typeof n !== 'object' || !isId(n.id) || typeof n.text !== 'string' || !isNum(n.created) || !isNum(n.modified)) return null;
+	const time = [n.modified, n.created].find(isTime) ?? 0;
+	return { id: n.id, text: n.text, created: isTime(n.created) ? n.created : time, modified: isTime(n.modified) ? n.modified : time };
+}
 
 /** The stored value → cleaned { notes, current } (duplicate ids dropped), or null when it is no object */
 export function cleanNotes(v) {
@@ -61,6 +65,12 @@ export function mergeNotes(base, mine, theirs, keep = null) {
 	}
 	for (const m of mine) if (!there.has(m.id) && (edited(m) || (m.id === keep && !m.text.trim()))) out.push(m);
 	return out.map(n => ({ ...n }));
+}
+
+/** Notes whose text the storage does not hold (after a write that failed). base: as last read or written */
+export function unstored(base, mine) {
+	const was = new Map(base.map(n => [n.id, n.text]));
+	return mine.filter(n => n.text.trim() && was.get(n.id) !== n.text);
 }
 
 /** A note coming back from the trash becomes the current one (a new id when its old one is taken) */

@@ -12,8 +12,9 @@
 
    New version: the worker starts the desktop from its offline copy and says
    { type: 'desk:update' } when a complete new copy is ready (sw.js, fast start)
-   or a new worker took over — a banner offers the reload (once per page), and
-   the event 'install:update' {} tells anyone else.
+   or a new worker took over — a banner offers the reload (at most one; it comes
+   back in the new language after a language switch, which clears all banners),
+   and the event 'install:update' {} tells anyone else.
 
    Caches of a service worker the site used before this desktop (config.offline.legacyCaches,
    exact names or 'prefix*', never a name of sw.js's own scheme): deleted by the reset group
@@ -80,6 +81,9 @@ export function initInstall() {
 		navigator.serviceWorker.addEventListener('message', e => {
 			if (e.data?.type === 'desk:update') updateReady();
 		});
+		/* the shell clears every banner on a switch (its listener is older, so it runs first), but the
+		   reload is still open */
+		Desk.on('lang:change', () => { if (updateBanner) offerReload(); });
 		const register = () => navigator.serviceWorker.register(Desk.env.asset('sw.js'), { scope: Desk.env.root })
 			.catch(err => { if (Desk.config.debug) console.info('[install] no offline mode:', err?.message ?? err); });
 		if (document.readyState === 'complete') register();
@@ -87,17 +91,23 @@ export function initInstall() {
 	}
 }
 
-/* A new version is one reload away: say so once (a banner when the shell offers them) */
-let updateShown = false;
+/* A new version is one reload away: say so (a banner when the shell offers them). The worker says it once
+   per version, so a second message is a newer one: the banner comes again, also after it was closed or gave
+   way to newer banners */
+let updateBanner = null;
 function updateReady() {
-	if (updateShown) return;
-	updateShown = true;
 	Desk.emit('install:update', {});
-	const banner = Desk.notifyBanner({
+	offerReload();
+	if (!updateBanner) Desk.announce(Desk.t('settings.updateReady'));
+}
+
+/* Never two of them: the one still there goes first */
+function offerReload() {
+	updateBanner?.close();
+	updateBanner = Desk.notifyBanner({
 		title: Desk.t('settings.updateReady'), body: Desk.t('settings.updateReadyHint'),
 		icon: 'ti-refresh', timeout: 0, run: () => location.reload()
 	});
-	if (!banner) Desk.announce(Desk.t('settings.updateReady'));
 }
 
 /**

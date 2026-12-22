@@ -6,12 +6,22 @@ import { readFileSync } from 'node:fs';
 import { mod, newId, isId } from '../src/apps/kit.js';
 import {
 	cleanDraft, cleanDoc, draftChars, countLines, countWords, countChars, lineCol, escapeRe, pattern, findMatches,
-	replacement, isBinary, WS_RE, WS_CLASS, DEFAULTS
+	replacement, replaceMatch, replaceMatches, isBinary, WS_RE, WS_CLASS, DEFAULTS
 } from '../src/apps/editor/model.js';
-import { cleanNotes, titleOf, previewOf, search, dropEmpty, restoreNote, mergeNotes } from '../src/apps/notes/model.js';
-import { cleanTodos, visible, counts, moveItem, reorder, restoreItem, mergeItems, MAX_TEXT } from '../src/apps/todo/model.js';
+import { cleanNotes, titleOf, previewOf, search, dropEmpty, restoreNote, mergeNotes, unstored as unstoredNotes } from '../src/apps/notes/model.js';
+import { cleanTodos, visible, counts, moveItem, reorder, restoreItem, mergeItems, unstored as unstoredItems, MAX_TEXT } from '../src/apps/todo/model.js';
 
 /* ---------- Kit ---------- */
+
+test('kit: the question about a full trash names both reasons — the trash and the storage', async () => {
+	for (const [lang, trash, storage] of [['en', /\bTrash\b/, /\bstorage\b/], ['de', /\bPapierkorb\b/, /\bSpeicher\b/]]) {
+		const { trashFullText } = (await import(`../locales/${lang}/kit.js`)).default;
+		for (const form of ['one', 'other']) {
+			assert.match(trashFullText[form], trash, `${lang}.${form}`);
+			assert.match(trashFullText[form], storage, `${lang}.${form}`);
+		}
+	}
+});
 
 test('kit: mod, newId, isId', () => {
 	assert.equal(mod({ ctrlKey: true }), true);
@@ -104,6 +114,29 @@ test('editor: find patterns, matches and literal replacements', () => {
 	assert.equal(isBinary('ok'), false);
 });
 
+test('editor: replacing goes by the place of a match, with the text around it', () => {
+	const re = (src, opts) => pattern(src, { regex: true, matchCase: true, ...opts });
+	/* one match: its new text */
+	assert.equal(replaceMatch('foobar foobaz', re('foo(?=baz)'), 7, 10, 'X'), 'X');
+	assert.equal(replaceMatch('a1 b1', re('(?<=b)(\\d)'), 4, 5, '[$1$&$$]'), '[11$]');
+	assert.equal(replaceMatch('foobar foobaz', re('foo(?=baz)'), 0, 3, 'X'), null, 'no match there');
+	assert.equal(replaceMatch('Foo', pattern('foo'), 0, 3, replacement('$&', false)), '$&');
+	/* all: counted as they are replaced, without a limit; empty matches are none, as in the search */
+	assert.deepEqual(replaceMatches('foobar foobaz', re('foo(?=baz)'), 'X'), { text: 'foobar Xbaz', n: 1 });
+	assert.deepEqual(replaceMatches('baac', re('a*'), '-'), { text: 'b-c', n: 1 });
+	assert.deepEqual(replaceMatches('abc', re('x*'), '-'), { text: 'abc', n: 0 });
+	assert.equal(replaceMatches('a'.repeat(12000), pattern('a'), 'b').n, 12000);
+	/* the same as String.replace where no match is empty */
+	const text = 'John Smith\nJane Doe';
+	for (const [src, to] of [
+		['(\\w+) (\\w+)', '$2, $1'], ['(\\w+) (\\w+)', '$3$0$12$02$$1'], ['(\\w+) (\\w+)', '$01-$10-$99-$&-$'], ['J', '[$`|$\'|$x|$<a>]'],
+		['(?<first>\\w+) (?<last>\\w+)', '$<last> $<first>$<none>|$<'], ['(J)(q)?', '<$1$2>'], ['^', '> '], ['(a)(b)(c)?(d)?(e)?(f)?(g)?(h)?(i)?(j)?|J', '$1$11$10']
+	]) {
+		const all = re(src);
+		if (src !== '^') assert.equal(replaceMatches(text, all, to).text, text.replace(re(src), to), `${src} → ${to}`);
+	}
+});
+
 test('editor: invisible characters are classified by group', () => {
 	const classes = [];
 	let m;
@@ -146,6 +179,29 @@ test('notes: cleanNotes validates notes and the current id', () => {
 	assert.equal(v.current, 'n1');
 	assert.equal(cleanNotes({ notes: [], current: 'x' }).current, null);
 	assert.equal(cleanNotes({ notes: [{ id: 'a', text: '', created: 1, modified: 1 }], current: 'a' }).current, 'a');
+});
+
+test('notes: a time no date can hold is replaced, the note stays', () => {
+	const note = (created, modified) => ({ id: 'n1', text: 'kept', created, modified });
+	const [n] = cleanNotes({ notes: [note(5, -1e300)] }).notes;
+	assert.deepEqual(n, note(5, 5));
+	assert.deepEqual(cleanNotes({ notes: [note(1e300, 7)] }).notes[0], note(7, 7));
+	assert.deepEqual(cleanNotes({ notes: [note(1e300, -1e300)] }).notes[0], note(0, 0), 'the same at every load');
+	assert.deepEqual(cleanNotes({ notes: [note(8.64e15, 1)] }).notes[0], note(8.64e15, 1));
+	assert.doesNotThrow(() => new Intl.DateTimeFormat('en').format(n.modified));
+});
+
+test('notes, tasks: unstored() finds what a failed write would lose, not what was deleted', () => {
+	const note = (id, text) => ({ id, text, created: 1, modified: 1 });
+	const base = [note('a', 'A'), note('b', 'B')];
+	assert.deepEqual(unstoredNotes(base, [note('a', 'A')]), [], 'a deletion loses no text');
+	assert.deepEqual(unstoredNotes(base, [...base, note('c', '  \n')]), [], 'nor does an empty note');
+	assert.deepEqual(unstoredNotes(base, [note('a', ''), note('b', 'B')]), [], 'emptied by hand');
+	assert.deepEqual(unstoredNotes(base, [note('a', 'A, longer'), note('c', 'C')]).map(n => n.id), ['a', 'c']);
+	const task = (id, text = id, done = false) => ({ id, text, done, created: 1 });
+	const tasks = [task('a'), task('b')];
+	assert.deepEqual(unstoredItems(tasks, [task('b'), task('a')]), []);
+	assert.deepEqual(unstoredItems(tasks, [task('a', 'a', true), task('b', 'B'), task('c')]).map(x => x.id), ['a', 'b', 'c']);
 });
 
 test('notes: title, preview, search, empty notes', () => {

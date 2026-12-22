@@ -135,14 +135,15 @@ with the first item focused.
 `files`: a file goes to the first handler (by `order`, default 50) whose `mime` matches its type
 or whose `accept` lists its extension; a handler without both takes the files of the built-in kind
 named by its key (`image`, `text`, `audio`, `video` — MIME type, else extension). `multiple: true`
-gets all its files at once (playlists), otherwise one after the other (`max`, default 10).
+gets all its files at once (playlists), otherwise one after the other (`max`, default 10; a number or
+`(ctx) → number`). `plan(handlers, files, ctx)` (pure) splits a drop into what opens and what is left out.
 `ctx = { target, files }` (`target`: the element dropped on — the viewer can take the first image
 itself when it was dropped on its window). Images without a handler go to `viewer.openFile(file, ctx)`.
 `label` (e.g. `'@editor.dropLabel'` = "text in the editor") feeds the overlay's hint "Opens {list}".
 
 ## Bus events
 
-Emitted: `dock:change { pins }`, `popovers:close { except: 'launcher' }`.
+Emitted: `power:down { restart }` (the screen starts to go dark), `dock:change { pins }`, `popovers:close { except: 'launcher' }`.
 Consumed: `window:open/close/focus/minimize/change`, `apps:change`, `lang:change`, `env:compact`,
 `store:change`, `storage:reset`, `storage:restore`, `service:provide`, `trash:change`, `vault:change`,
 `module:loaded`, `module:failed`, `popovers:close`, `desk:ready` (deep links start, then the boot screen).
@@ -195,7 +196,7 @@ screen readers pronounce each name correctly.
 Layer `shell` (+ `compact` for `body.compact`): `menubar.css`, `dock.css`, `desktop-icons.css`,
 `launcher.css`, `notifications.css`, `drop.css`, `power.css`. Tokens only (no colour literals);
 z-indexes from `--z-*` (the drop zone sits at `--z-notification + 10`). Body classes set by the
-shell: `dock-small`, `dock-large`, `dock-magnify`, `dock-dragging`, `icons-hidden`, `mb-tight`.
+shell: `files-over` (files are dragged over the page: iframes let the pointer through), `dock-small`, `dock-large`, `dock-magnify`, `dock-dragging`, `icons-hidden`, `mb-tight`.
 
 ## Deviations from the original and why
 
@@ -228,14 +229,19 @@ shell: `dock-small`, `dock-large`, `dock-magnify`, `dock-dragging`, `icons-hidde
   `pinnable()`: availability changes while modules define their kinds after the shell's setup, and the
   first resolution is written back. A visible alias whose target is not registered yet keeps its id.
   Before 1.3 a stored pin of a hidden alias (an old id kept for old links) vanished.
-- **Launcher** lists `registry.list()` minus collection items and transient apps (the original listed
+- **Launcher** matches with `fold()` (core/text.js) and the desktop's language, as the search does, and leaves
+  keys of an input method that is still composing alone. It lists `registry.list()` minus collection items and transient apps (the original listed
   the manifest's top-level apps); "Search everywhere" only when a search module is loaded.
 - **Shortcuts** became a registry with key specs, labels (help panel), scopes and contributions;
   the original's function form `add(fn)` still works.
 - **Context menus** consume `contextMenu` contributions (Catalog items, the trash's dock item, …)
   and offer their building blocks to them; `data-contextmenu` opt-outs added.
 - **Drop** dispatches through `files` contributions instead of fixed image/text/audio/video handlers;
-  images go to the viewer service instead of creating transient image apps here.
+  images go to the viewer service instead of creating transient image apps here. One message names what a
+  drop left out — files no handler takes and those above a handler's `max` ("“11.txt” and 2 more files were
+  not opened"). While files are dragged (`body.files-over`) frames let the pointer through, so a file
+  released over a web window reaches the desktop; only a drag that enters the browser window directly over
+  the active web window's frame stays with its page until it leaves the frame once.
 - **Deep links** reject paths with backslashes or control characters (browsers read `\` as `/` and
   drop tabs/newlines, so `#/\host` would be an open redirect — present in the original too), and
   `open()` refuses any path that resolves to another origin. A page path the router does not allow
@@ -252,6 +258,13 @@ shell: `dock-small`, `dock-large`, `dock-magnify`, `dock-dragging`, `icons-hidde
   after `app=<id>` are ignored, so later formats degrade to opening the app. A link for a web window the
   session has just restored wins over the restored location (its frame is still loading: untouched), as
   a `#/<path>` link does for a restored page window (p04, `reopen`).
+  At its start page a routed web window is written as `#/<path>`; anywhere else as `&path=` or, without
+  `linkPaths`, as `#app=<id>` — never with a query the link would drop.
+- **History**: every new window is an entry `{ desk, id, hash, trail }`. `hash` is what the address bar shows
+  and follows the active window; `trail` lists what this entry and the (at most 49) ones before it opened,
+  `{ id, open }` with the hash that opens it again (it follows that window while the entry is current). Back
+  closes the windows of every entry it leaves behind, Forward opens those of every entry it passes, also over
+  several steps and after a reload. An entry without `trail` (written by 1.4) stands for its own window.
 - **Legal entries on phones**: the original dropped imprint/privacy from the brand sheet because its
   folded Pages menu listed them. The port only drops the `site.legal` entries a site menu already
   offers, so they stay reachable when the site menus do not include them.
@@ -262,21 +275,30 @@ shell: `dock-small`, `dock-large`, `dock-magnify`, `dock-dragging`, `icons-hidde
   is `inert` meanwhile — every body child but the off screen, also overlays added later. The keyboard
   is shut out too: from the moment the screen starts to darken `power.isOff()` is true, the shortcuts
   ignore every key and a guard in the window's capture phase stops every `keydown`/`keyup` before
-  any other listener (menus, context menu, the search's "/"); the power button keeps its default
+  any other listener (menus, context menu, the search's "/"); sound stops (`power:down`, every
+  `<audio>`/`<video>` of the page and of same-origin frames pauses; sound in a web window of another origin
+  or a sandboxed one cannot be stopped from here — its frame stays in the page, because removing it would
+  drop unsaved text in it without its `beforeunload` question); the power button keeps its default
   Enter/Space/Tab behaviour. Back after a `shutdownUrl` can restore the page from the back/forward
   cache still dark and guarded: a persisted `pageshow` while off reloads it with the boot screen
   (`initPower()`). When a window makes the browser ask before the page goes (`beforeunload`: the editor,
   while text is stored nowhere) and the user stays, the screen, the guard and `inert` go again about a
   second after the answer and `isOff()` is false (`leave()`) — also from the off screen's power button.
+  A page in a web window that asks by itself is not noticed here: after "stay" the dark screen remains, the page
+  behind it keeps its text.
   Restart and shut down save the session first. The brand menu's "Restart …" and "Shut down …" ask
   first with a sheet (`dialog.confirm`, Cancel / Restart or Shut down; new — the original acted at
   once although the labels end in an ellipsis); `power.restart()` / `power.shutdown()` themselves act
   at once (Backup and Reset call `restart()` after their own question).
 - **Banners** are generic (`notifications.show`), the feed logic is the notify module's.
 - **Banners never cover the desktop icons** (the original let them lie on the first icon and take its
-  clicks): on wide screens the stack sits next to the first icon column; on phones the icon grid moves
-  below the stack while one is shown (`body.has-notifs`, `--notifs-h` on `body`, kept by a
-  `ResizeObserver` in `notifications.js`). Icon labels break at hyphenation points (`hyphens: auto`),
+  clicks) **nor a window's title bar**: on wide screens the stack sits next to the icon columns (`--icons-w`,
+  their measured width; a banner keeps at least 240 px), on phones the icon grid moves below the stack
+  while one is shown (`body.has-notifs`, `--notifs-h` on `body`). Where a title bar one can see lies in the
+  way, the stack goes right below it (`--notifs-top`; `clearTop()`, pure) — on a phone that is every open
+  window —, with too many in the way at least the active one's stays free. `fit()` in `notifications.js`
+  follows a `ResizeObserver`, the window events and the icons, never while the pointer or the focus is on
+  the stack. Icon labels break at hyphenation points (`hyphens: auto`),
   on phones at most two lines.
 - **Menu engine fix** (`menus.js`): Esc now also closes a menu that was opened by mouse while the focus
   stayed outside it (a context menu under a still pointer); before, only items with focus reacted.

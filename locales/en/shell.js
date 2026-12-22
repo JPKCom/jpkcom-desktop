@@ -74,6 +74,13 @@ export default {
 	dropTitle: 'Drop to open',
 	dropSub: 'Opens {list}',
 	dropNope: '“{name}” cannot be opened here',
+	/* Left out of a drop: {name} the first file, {n} how many more, {max} the most that open at once */
+	dropLeft: { one: '“{name}” and one more file were not opened', other: '“{name}” and {n} more files were not opened' },
+	dropLeftMax: {
+		'=0': '“{name}” was not opened (at most {max} at once)',
+		one: '“{name}” and one more file were not opened (at most {max} at once)',
+		other: '“{name}” and {n} more files were not opened (at most {max} at once)'
+	},
 
 	/* Shut down */
 	powerOff: 'The desktop is switched off',

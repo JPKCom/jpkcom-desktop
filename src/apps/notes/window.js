@@ -9,8 +9,8 @@
    mergeNotes()), when its 'storage' event arrives and before every write. */
 
 import Desk from '../../core/api.js';
-import { labels, winButton, mod, hasSheet, newId } from '../kit.js';
-import { titleOf, previewOf, search as searchNotes, dropEmpty as withoutEmpty, mergeNotes } from './model.js';
+import { labels, winButton, mod, hasSheet, newId, confirmLoss } from '../kit.js';
+import { titleOf, previewOf, search as searchNotes, dropEmpty as withoutEmpty, mergeNotes, unstored } from './model.js';
 import { KEY, load } from './index.js';
 
 const { h, t, i18n, store } = Desk;
@@ -65,6 +65,7 @@ function mount(win, body) {
 			base = data.notes.map(n => ({ ...n }));
 			seen = store.get(KEY);
 		}
+		guard();
 		renderMeta();
 	}, 300);
 
@@ -249,6 +250,7 @@ function mount(win, body) {
 		base = load().notes;
 		seen = store.get(KEY);
 		saved = true;
+		guard();
 		renderList();
 		renderEditor();
 	}
@@ -258,6 +260,27 @@ function mount(win, body) {
 	const hidden = () => { if (document.hidden) leave(); };
 	addEventListener('pagehide', leave);
 	document.addEventListener('visibilitychange', hidden);
+
+	/* Leaving the page asks while something typed could not be stored — listening only then, since a
+	   standing listener may keep the page out of the browser's back/forward cache */
+	const onLeave = e => {
+		persist.flush();
+		if (!saved && unstored(base, data.notes).length) e.preventDefault();
+	};
+	function guard() {
+		if (!saved && unstored(base, data.notes).length) addEventListener('beforeunload', onLeave);
+		else removeEventListener('beforeunload', onLeave);
+	}
+
+	/* The window closes at once when everything is stored, or could be stored now */
+	function beforeClose() {
+		persist.flush();
+		if (!saved) {
+			persist();
+			persist.flush();
+		}
+		return saved || !unstored(base, data.notes).length || confirmLoss(win);
+	}
 
 	const offStore = Desk.on('store:change', ({ name, external } = {}) => {
 		if (name !== KEY || !external) return;
@@ -272,7 +295,7 @@ function mount(win, body) {
 	});
 
 	win.state.notes = {
-		ta, lb, root, search, persist, renderList, renderMeta, dropEmpty,
+		ta, lb, root, search, persist, renderList, renderMeta, dropEmpty, beforeClose,
 		/* The trash puts notes back through the open window (index.js), so nothing typed
 		   in the last few hundred milliseconds gets lost */
 		flush: () => persist.flush(),
@@ -289,6 +312,7 @@ function mount(win, body) {
 			offReset();
 			removeEventListener('pagehide', leave);
 			document.removeEventListener('visibilitychange', hidden);
+			removeEventListener('beforeunload', onLeave);
 		},
 		menu: () => [
 			{ label: t('notes.newNote'), run: create },
@@ -321,6 +345,8 @@ export default {
 		win.state.notes.renderList();
 		win.state.notes.renderMeta();
 	},
+
+	beforeClose: win => win.state.notes?.beforeClose() ?? true,
 
 	unmount(win) {
 		const s = win.state.notes;

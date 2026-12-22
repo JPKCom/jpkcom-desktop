@@ -92,15 +92,20 @@ messages, `prefers-reduced-motion` respected (`reduceMotion()`, `later()`).
 
 ## Checks to run
 
-Run all of these before you open a pull request; CI runs the first four.
+Run all of these before you open a pull request; CI runs them too.
 
 ```sh
 npm test                           # unit tests (node --test "tests/*.test.mjs")
 npm run i18n:check                 # every language against English: keys, placeholders, plural forms
 npm run icons:check                # src/icons/tabler.js matches the icons the sources use
-node tools/validate-manifest.mjs   # site/apps.js against site/config.js (same as npm run validate)
-npm run check:browser              # headless browser check under the production headers (below)
+npm run preload:check              # src/boot/preload.js matches the imports, styles and texts of the parts
+node tools/validate-manifest.mjs   # site/apps.js and site/config.js (same as npm run validate)
+npm run check:browser -- --scenario tests/browser/smoke.mjs   # in a headless browser: starts, every app opens (below)
 ```
+
+`src/icons/tabler.js` and `src/boot/preload.js` are generated and committed. After you use a new icon run
+`npm run icons`; after you add or change a static import, the `styles` or `i18n` of a descriptor, or a
+module or app, run `npm run preload`. CI fails when either file is out of date.
 
 A quick self-check for the HTML-string rule (only comments and documentation text should match):
 
@@ -157,7 +162,9 @@ npm run browsers   # = playwright-core install chromium-headless-shell, from nod
 Then:
 
 ```sh
-npm run check:browser                                        # desktop, default language
+npm run check:browser                                        # starts without errors: desktop, default language
+node tools/browser-check.mjs --base /desktop/ --scenario tests/browser/smoke.mjs             # every app opens and closes
+node tools/browser-check.mjs --base /desktop/ --scenario tests/browser/smoke.mjs --mobile    # the same on a phone
 node tools/browser-check.mjs --lang de-DE --mobile           # German, phone viewport
 node tools/browser-check.mjs --base /desktop/ --screenshot /tmp/desk.png
 node tools/browser-check.mjs --site-config /tmp/my-config.js # try a config without touching site/config.js
@@ -182,6 +189,10 @@ A scenario that provokes an error on purpose declares it with `export const expe
 console: […] }`. All options are listed in the header of `tools/browser-check.mjs` and in
 [`docs/ARCHITECTURE.md` §22](docs/ARCHITECTURE.md#22-tools-and-tests).
 
+The scenarios in `tests/browser/` are the ones CI runs, with `--base /desktop/`: every file there at desktop size, `smoke.mjs` at
+phone size as well. `npm test` does not start a browser. A scenario belongs there when it guards something
+that only a browser can show, needs no options beyond these, and works with the shipped site.
+
 **Run browser checks one at a time.** Each one starts a server and a Chromium; several in parallel
 (for example from several terminals or tools) can exhaust the memory of a small machine. Serialise them
 with a lock file:
@@ -190,7 +201,7 @@ with a lock file:
 flock /tmp/jpkcom-desktop-browser.lock node tools/browser-check.mjs --lang de-DE
 ```
 
-Keep scratch files (scenarios, screenshots, test configs) outside the project folder.
+Keep scratch files (your own trial scenarios, screenshots, test configs) outside the project folder.
 
 ## Adding things
 

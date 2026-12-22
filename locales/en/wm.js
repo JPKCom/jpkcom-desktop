@@ -14,6 +14,28 @@ export default {
 	tileBoth: 'Tile side by side',
 	tileMenu: 'Arrange window',
 
+	/* Move and resize without dragging: menu items, then the bar they open. *Name: its title; *Hint: how the
+	   keys work; the labels of its four direction buttons (shorter/taller: the height); position and size are
+	   spoken after every step (pixels in the desktop), restored after Cancel or Esc */
+	move: 'Move …',
+	resize: 'Resize …',
+	moveName: 'Move {name}',
+	resizeName: 'Resize {name}',
+	moveHint: 'Arrow keys move the window, with Shift in small steps. Enter keeps the position, Esc puts it back.',
+	resizeHint: 'Arrow keys change the size, with Shift in small steps. Enter keeps the size, Esc puts it back.',
+	moveLeft: 'Move left',
+	moveRight: 'Move right',
+	moveUp: 'Move up',
+	moveDown: 'Move down',
+	narrower: 'Narrower',
+	wider: 'Wider',
+	shorter: 'Shorter',
+	taller: 'Taller',
+	done: 'Done',
+	position: 'Left edge {x}, top edge {y}',
+	size: 'Width {w}, height {h}',
+	restored: 'Window put back',
+
 	/* Window menu */
 	window: 'Window',
 	closeAll: 'Close all windows',

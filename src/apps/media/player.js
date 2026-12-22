@@ -33,7 +33,7 @@
 import Desk from '../../core/api.js';
 import { ACCEPT, kindOf, stem, formatName } from './types.js';
 import { readTags, TAG_BYTES } from './tags.js';
-import { clock, ratioParts, bitRate, nextIndex, repeatAfter, mediaBlob, MEDIA_DEFAULTS } from './util.js';
+import { clock, ratioParts, bitRate, nextIndex, repeatAfter, mediaBlob, heardVolume, MEDIA_DEFAULTS } from './util.js';
 import { guards } from './index.js';
 
 const { h, t } = Desk;
@@ -87,6 +87,7 @@ export function player(kind) {
 
 	function mount(win, body, bar) {
 		const st = { items: [], idx: -1, repeat: 'off', msg: null, listTouched: false, probing: false, seeking: false, closed: false };
+		const heard = heardVolume();
 		let uid = 0;
 		const ids = `media-${kind}-${++seq}`;
 
@@ -124,7 +125,7 @@ export function player(kind) {
 		const playBtn = h('button', { type: 'button', class: 'media-play', onclick: () => toggle() }, icon('tif-player-play'));
 		const prevBtn = btn('ti-player-skip-back', () => prev());
 		const nextBtn = btn('ti-player-skip-forward', () => next());
-		const muteBtn = btn('ti-volume', () => { media.muted = !media.muted; });
+		const muteBtn = btn('ti-volume', () => toggleMute());
 		const vol = h('input', { type: 'range', class: 'media-range media-volume-range', name: `${kind}-volume`, min: '0', max: '1', step: '0.05', value: '1' });
 		const transport = h('div', { class: 'media-transport' },
 			h('div', { class: 'media-seek' }, timeNow, seek, timeLeft),
@@ -233,7 +234,7 @@ export function player(kind) {
 		function updateVolume() {
 			const off = media.muted || media.volume === 0;
 			muteBtn.replaceChildren(icon(off ? 'ti-volume-3' : 'ti-volume'));
-			setLabel(muteBtn, t(media.muted ? 'media.unmute' : 'media.mute'));
+			setLabel(muteBtn, t(off ? 'media.unmute' : 'media.mute'));
 			const level = media.muted ? 0 : media.volume;
 			vol.value = String(level);
 			vol.setAttribute('aria-valuetext', Desk.i18n.fmtNumber(level, { style: 'percent', maximumFractionDigits: 0 }));
@@ -347,6 +348,8 @@ export function player(kind) {
 			if (!keepMsg) setMsg(null);
 			it.error = false;
 			media.src = it.url;
+			/* The system shows this player: the loaded track, also while it is paused */
+			if (sessionOwner === media) nowPlaying();
 			render();
 			updateTime();
 			if (start) media.play().catch(() => updatePlay());
@@ -375,7 +378,10 @@ export function player(kind) {
 				st.idx = -1;
 				if (st.items.length) load(Math.min(i, st.items.length - 1), false);
 			}
-			if (!st.items.length) st.idx = -1;
+			if (!st.items.length) {
+				st.idx = -1;
+				releaseSession(media);
+			}
 			render();
 			/* Keep the keyboard in the list: the next entry, else the open button */
 			const nextItem = st.items[Math.min(i, st.items.length - 1)];
@@ -387,6 +393,7 @@ export function player(kind) {
 			for (const it of st.items) release(it);
 			st.items = [];
 			st.idx = -1;
+			releaseSession(media);
 			setMsg(null);
 			render();
 		}
@@ -457,6 +464,13 @@ export function player(kind) {
 			media.currentTime = Math.min(media.duration, Math.max(0, media.currentTime + sec));
 		}
 
+		/* Silent because the volume is at zero: sound again means the last volume heard */
+		function toggleMute() {
+			const off = media.muted || media.volume === 0;
+			if (off && media.volume === 0) media.volume = heard.value;
+			media.muted = !off;
+		}
+
 		function fullscreen() {
 			if (!audio && current()) media.requestFullscreen?.().catch(() => {});
 		}
@@ -494,7 +508,10 @@ export function player(kind) {
 		});
 		media.addEventListener('pause', updatePlay);
 		media.addEventListener('timeupdate', updateTime);
-		media.addEventListener('volumechange', updateVolume);
+		media.addEventListener('volumechange', () => {
+			heard.set(media.volume);
+			updateVolume();
+		});
 		media.addEventListener('loadedmetadata', () => {
 			const it = current();
 			if (it) Object.assign(it, { duration: media.duration, width: media.videoWidth || 0, height: media.videoHeight || 0 });
@@ -528,8 +545,12 @@ export function player(kind) {
 		seek.addEventListener('change', () => { st.seeking = false; });
 		vol.addEventListener('input', () => {
 			media.volume = Number(vol.value);
+			heard.set(media.volume);
 			media.muted = media.volume === 0;
 		});
+		/* Only a pointer drags: an arrow key gives 'input' and 'change' with every step */
+		vol.addEventListener('pointerdown', heard.hold);
+		for (const type of ['pointerup', 'pointercancel', 'change']) vol.addEventListener(type, heard.release);
 
 		/* ---------- Panels, keys ---------- */
 
@@ -572,7 +593,7 @@ export function player(kind) {
 			if (k === ' ' || k === 'k') toggle();
 			else if (k === 'arrowleft') skip(-settings().seekStep);
 			else if (k === 'arrowright') skip(settings().seekStep);
-			else if (k === 'm') media.muted = !media.muted;
+			else if (k === 'm') toggleMute();
 			else if (k === 'n') next();
 			else if (k === 'p') prev();
 			else if (k === 'f' && !audio && current()) fullscreen();
@@ -618,7 +639,6 @@ export function player(kind) {
 			unmount() {
 				st.closed = true;
 				clear();
-				releaseSession(media);
 			},
 			/* For tests and other code: what the window holds now */
 			snapshot: () => ({

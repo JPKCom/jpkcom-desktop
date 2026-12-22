@@ -84,7 +84,7 @@ Items are `kind: 'link'`, `nodock: true` (never pinnable to the dock), `allowHtt
 follow `'apps:change'`.
 
 **A site without that collection** gets one from the vault (`collectionDef()`: prefix `link`, name
-`@vault.collection`, icon `ti-bookmarks`, tint `indigo`, `allowHttp: true`, source `'vault'`). On lock its
+`@vault.collection`, icon `ti-bookmarks`, tint `indigo`, `allowHttp: true`, `private: true`, source `'vault'`). On lock its
 Catalog app, groups and items leave (an open Catalog window of it is closed) and the collection itself is
 removed with `registry.removeCollection(id)` (ARCHITECTURE §7: only collections another source than the site
 added; it takes the items and the registry-made Catalog app along), so after `logout` nothing — not even an
@@ -123,7 +123,13 @@ closed, an open Catalog window redraws (as in the original, `eject()` + `refresh
 
 ## Storage
 
-- No localStorage keys (the plain text never leaves memory; nothing goes into backups).
+- No localStorage keys (the plain text never leaves memory; nothing goes into backups). The groups and the
+  vault's own Catalog app are `private` (ARCHITECTURE §7): the stored session holds neither the group shown
+  nor that Catalog's window, so both start afresh — also with a kept login. That Catalog is `nodock` as well,
+  unless `site/apps.js` names the app itself (`{ id: 'bookmarks', nodock: false, dock: true }` gives it a dock
+  place). A pin of it from an older version or its backup is no longer shown. It stays in the pin list (only the
+  id `config.vault.collection`): the same id may belong to a Catalog of the site that did not load this time.
+  Not covered: what someone types in the terminal (`open link-…`) is in its history.
 - IndexedDB `<namespace>-vault` (`store.key('vault')`), object store `login`, one record
   `{ key: CryptoKey (non-extractable), file, user }` — only after "stay logged in".
 

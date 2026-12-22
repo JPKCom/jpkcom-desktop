@@ -75,6 +75,12 @@ export function mergeItems(base, mine, theirs) {
 	return order(base, here) === order(mine, was) ? out : reorder(out, mine.map(x => x.id));
 }
 
+/** Tasks whose text or tick the storage does not hold (after a write that failed). base: as last read or written */
+export function unstored(base, mine) {
+	const was = new Map(base.map(x => [x.id, x]));
+	return mine.filter(x => was.get(x.id)?.text !== x.text || was.get(x.id).done !== x.done);
+}
+
 /** A task coming back from the trash: a new id when its old one is taken again */
 export function restoreItem(data, x) {
 	const item = cleanItem(x);

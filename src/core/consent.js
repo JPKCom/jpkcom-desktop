@@ -14,7 +14,7 @@
 
 import { config } from './config.js';
 import { store } from './store.js';
-import { emit } from './bus.js';
+import { on, emit } from './bus.js';
 import { t } from './i18n.js';
 import { sheet } from './dialog.js';
 
@@ -69,6 +69,14 @@ export function set(id, on) {
 	emit('consent:change', { id, granted: granted(id) });
 	return true;
 }
+
+/* Another tab recorded or withdrew a choice (its set(), revokeAll(), a reset): the same event as here, so
+   every module follows without listening to storage itself */
+on('store:change', ({ name, external } = {}) => {
+	if (!external || !name?.startsWith('consent-')) return;
+	const id = name.slice(8);
+	if (services.has(id) || enabled(id)) emit('consent:change', { id, granted: granted(id) });
+});
 
 export const get = id => services.get(id) ?? null;
 

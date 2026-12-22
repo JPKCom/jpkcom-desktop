@@ -12,12 +12,15 @@
    any extension counts as text: Makefile, Dockerfile). multiple: true hands
    all files of the handler over at once (a player's playlist), otherwise one
    after the other, in the order they were dropped (the editor's tabs keep
-   it). ctx: { target (the element dropped on), files (all of them) }.
+   it). max: at most this many files of a drop (10), a number or (ctx) → number.
+   ctx: { target (the element dropped on), files (all of them) }.
    Images without a handler go to the image viewer service (viewer.openFile).
 
    While files are dragged over the page an overlay says what will happen
-   (the handlers' labels); files nobody here can open get a short message.
-   Stray drops never navigate away from the desktop. */
+   (the handlers' labels); one short message afterwards names what was not
+   opened — files nobody here takes and those above max. Stray drops never
+   navigate away from the desktop: meanwhile (body.files-over) the frames of web
+   windows let the pointer through, or their page would get the file. */
 
 import { on } from '../core/bus.js';
 import { t, L, i18n } from '../core/i18n.js';
@@ -85,6 +88,26 @@ export function assign(handlers, files) {
 	return { groups, rest };
 }
 
+/**
+ * What a drop opens and what it leaves out. Pure → { groups: [[handler, files]], left: files in the order
+ * they were dropped, max: the limit, when nothing but one handler's limit left them out (else null) }.
+ */
+export function plan(handlers, files, ctx = {}) {
+	const { groups, rest } = assign(handlers, files);
+	const left = new Set(rest);
+	const limits = new Set();
+	const out = [];
+	for (const [hd, list] of groups) {
+		const wanted = typeof hd.max === 'function' ? hd.max(ctx) : hd.max;
+		const max = Number.isInteger(wanted) && wanted > 0 ? wanted : MAX_DEFAULT;
+		out.push([hd, list.slice(0, max)]);
+		if (list.length <= max) continue;
+		limits.add(max);
+		for (const f of list.slice(max)) left.add(f);
+	}
+	return { groups: out, left: files.filter(f => left.has(f)), max: !rest.length && limits.size === 1 ? [...limits][0] : null };
+}
+
 const handlers = [];
 let overlay = null;
 let depth = 0;
@@ -119,15 +142,26 @@ function show(title, sub) {
 function hide() {
 	depth = 0;
 	overlay?.classList.remove('is-on', 'is-msg');
+	document.body.classList.remove('files-over');
+	document.removeEventListener('pointermove', hide);
 }
 
-/* A short message in the same place, for files nobody here can open */
-function flash(text) {
+/* A short message in the same place, for files that were not opened */
+function flash(text, ms = 2200) {
 	show(text, '');
 	overlay.classList.add('is-msg');
 	announce(text);
 	clearTimeout(flashTimer);
-	flashTimer = setTimeout(hide, 2200);
+	flashTimer = setTimeout(hide, ms);
+}
+
+/* One message for everything a drop left out: the first by its name, the others as a number */
+function tellLeft(left, max) {
+	const { name } = left[0];
+	const n = left.length - 1;
+	if (max != null) flash(t('shell.dropLeftMax', { name, n, max }), 4500);
+	else if (n) flash(t('shell.dropLeft', { name, n }), 4500);
+	else flash(t('shell.dropNope', { name }));
 }
 
 /* "Opens text in the editor, images in the image viewer and music in the player" */
@@ -137,13 +171,9 @@ function hint() {
 }
 
 async function drop(files, target) {
-	const { groups, rest } = assign(all(), files);
 	const ctx = { target, files };
-	let opened = 0;
-	for (const [hd, list] of groups) {
-		const max = Number.isInteger(hd.max) && hd.max > 0 ? hd.max : MAX_DEFAULT;
-		const take = list.slice(0, max);
-		opened += take.length;
+	const { groups, left, max } = plan(all(), files, ctx);
+	for (const [hd, take] of groups) {
 		try {
 			if (hd.multiple) {
 				await hd.open(take, ctx);
@@ -155,8 +185,7 @@ async function drop(files, target) {
 			console.error(`[drop] '${hd.id}' of '${hd.module ?? 'shell'}' failed:`, err);
 		}
 	}
-	/* Nothing here could open any of it */
-	if (files.length && !opened) flash(t('shell.dropNope', { name: (rest[0] ?? files[0]).name }));
+	if (left.length) tellLeft(left, max);
 }
 
 /** Registers a handler at runtime (same shape as a 'files' contribution). Returns remove(). */
@@ -190,6 +219,9 @@ export function initDrop() {
 		clearTimeout(flashTimer);
 		overlay?.classList.remove('is-msg');
 		show(t('shell.dropTitle'), hint());
+		document.body.classList.add('files-over');
+		/* No pointer moves while files are dragged: one that does means the drag ended without telling */
+		document.addEventListener('pointermove', hide);
 	});
 	document.addEventListener('dragover', e => {
 		if (!hasFiles(e)) return;

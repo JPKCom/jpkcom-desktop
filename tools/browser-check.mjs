@@ -122,13 +122,26 @@ const port = await freePort();
 const serveArgs = (opt('serve-args', '') || '').split(/\s+/).filter(Boolean);
 const server = spawn(process.execPath, [resolve(PROJECT, 'tools/serve.mjs'), '--port', String(port), '--base', BASE, ...serveArgs],
 	{ cwd: PROJECT, stdio: ['ignore', 'pipe', 'pipe'] });
+/* Every way out stops the server: a child process does not end with its parent. The browser needs nothing
+   here, playwright-core closes it when this process exits */
+const abort = e => {
+	console.error(`harness: ${e.message}`);
+	server.kill();
+	process.exit(1);
+};
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+	process.once(signal, () => {
+		server.kill();
+		process.exit(code);
+	});
+}
 await new Promise((ok, fail) => {
 	const t = setTimeout(() => fail(new Error('serve.mjs did not start')), 8000);
 	const onData = d => { if (/listening|http:\/\//i.test(String(d))) { clearTimeout(t); ok(); } };
 	server.stdout.on('data', onData);
 	server.stderr.on('data', d => process.stderr.write(d));
 	server.once('exit', code => { clearTimeout(t); fail(new Error(`serve.mjs exited (${code})`)); });
-});
+}).catch(abort);
 
 const problems = [];
 const warnings = [];
@@ -142,16 +155,11 @@ let scenarioMod = null;
 let expectHttp = [];
 let expectConsole = [];
 const asList = v => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
-const abort = async e => {
-	console.error(`harness: ${e.message}`);
-	server.kill();
-	process.exit(1);
-};
 if (scenario) {
 	try {
 		scenarioMod = await import(pathToFileURL(resolve(process.cwd(), scenario)).href);
 	} catch (e) {
-		await abort(new Error(`scenario ${scenario} could not be loaded: ${e.message}`));
+		abort(new Error(`scenario ${scenario} could not be loaded: ${e.message}`));
 	}
 	const ex = scenarioMod.expect ?? {};
 	expectHttp = asList(ex.http).filter(x => x instanceof RegExp || (x && typeof x === 'object' && (x.url instanceof RegExp || Number.isInteger(x.status))));
@@ -171,7 +179,15 @@ const expectedResponses = new Set(); // URLs of responses that failed as expecte
 const report = (text, isExpected) => (isExpected ? expected : problems).push(text);
 const consoleErrors = [];
 
-const browser = await chromium.launch({ headless: true });
+let browser;
+try {
+	browser = await chromium.launch({ headless: true });
+} catch (e) {
+	/* playwright-core suggests npx here, which this project does not use (CONTRIBUTING.md → Supply chain) */
+	const missing = /Executable doesn't exist/.test(e.message);
+	abort(new Error(missing ? 'the headless browser is not installed (or belongs to another version of playwright-core): npm run browsers'
+		: `Chromium could not be started: ${e.message}`));
+}
 let failed = false;
 try {
 	const siteConfig = opt('site-config', null);

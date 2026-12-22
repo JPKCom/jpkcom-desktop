@@ -209,7 +209,7 @@
 		--menubar-dim: rgb(0 0 0 / 0.35);
 		--icon-label-plate: rgb(0 0 0 / 0.55);
 
-		/* Window controls: hit box and dot (compact mode enlarges them) */
+		/* Window controls: box and dot (compact mode enlarges them); each button reacts to at least 24px (wm.css) */
 		--wc-box-w: 20px;
 		--wc-box-h: 24px;
 		--wc-dot: 12px;

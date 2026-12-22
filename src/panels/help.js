@@ -2,7 +2,9 @@
 
    The intro is the site description (config.site.description). The rows
    explain what the desktop offers right now — a row about the dock, the
-   search or the window overview only appears while that part is loaded —
+   search or the window overview only appears while that part is loaded, one
+   about moving, resizing or zooming windows not in compact mode (a window is a
+   card there), the one about sorting the Dock only with a mouse or the like —
    and the shortcut list is generated from the shortcuts service
    (shortcuts.list(): { id, keys, display, label }), so it never disagrees
    with the keys that really work. The window overview row names its keys
@@ -20,16 +22,19 @@ const hasApp = id => {
 	return !!app && Desk.apps.available(app);
 };
 
+/* Windows can be moved, resized and zoomed */
+const freeWindows = () => !!Desk.wm && !Desk.isCompact();
+
 /* [key, condition] — the text is help.<key>Title / help.<key>Text */
 const ROWS = [
 	['open', () => true],
 	['allApps', () => !!Desk.launcher],
 	['search', () => !!Desk.search],
 	['context', () => !!Desk.contextmenu],
-	['sortDock', () => !!Desk.dock],
-	['move', () => !!Desk.wm],
-	['resize', () => !!Desk.wm],
-	['zoom', () => !!Desk.wm],
+	['sortDock', () => !!Desk.dock && matchMedia('(any-pointer: fine)').matches],
+	['move', freeWindows],
+	['resize', freeWindows],
+	['zoom', freeWindows],
 	['minimize', () => !!Desk.wm && !!Desk.dock],
 	['overview', () => !!Desk.overview],
 	['links', () => !!Desk.deeplinks],
@@ -117,5 +122,11 @@ function renderHelp() {
 				h('span', { text: label }))))
 		] : null);
 }
+
+/* The browser window became a phone's, or the reverse: other rows apply */
+Desk.on('env:compact', () => {
+	const win = Desk.wm?.get('help');
+	if (win && !win.pending) win.body.replaceChildren(renderHelp());
+});
 
 export default { render: renderHelp };

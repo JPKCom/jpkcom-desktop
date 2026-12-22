@@ -44,8 +44,10 @@ const VITAL_PARTS = ['wm', 'shell'];
 
 async function loadSiteData() {
 	try {
-		const mod = await import(asset(config.site.data));
-		registry.load(mod.default ?? {});
+		const { default: data } = await import(asset(config.site.data));
+		/* anything else than an object is reported by load() */
+		if (data == null) console.error(`[desktop] ${config.site.data} has no default export (export default { apps, collections, menus, files }) — the site's apps, menus and files are missing`);
+		else registry.load(data);
 	} catch (err) {
 		console.error(`[desktop] ${config.site.data} could not be loaded:`, err);
 	}

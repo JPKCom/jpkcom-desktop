@@ -12,8 +12,12 @@
    mostly 304); when anything changed it fetches a complete new copy into a
    second cache ('…-next', the same crawl as the install) and tells the open
    pages ({ type: 'desk:update' } → "new version, reload"). The next start of
-   the desktop moves it in place before the first file is answered, so a page
-   never mixes old and new code. A changed sw.js or site/config.js still
+   the desktop moves it in place before the first file is answered, so the page
+   that starts never mixes old and new code. (Another tab that is still open
+   from before runs its old code and gets the new files for windows it opens
+   for the first time from then on; its banner offers the reload that ends
+   this. A worker cannot tell that tab's own reload from a second tab, so the
+   update does not wait for it.) A changed sw.js or site/config.js still
    installs a new worker as before, and tells the pages the same: when the cache
    name changes (a new version, another precache list) and also when it stays —
    then the install crawls into the cache the open pages read, and announces
@@ -22,8 +26,9 @@
    '-next' of its cache name (its crawl is newer). The check also repairs: when
    the copy lost files of its last complete crawl (FILES — another worker
    deleted the cache, the starts since refilled only what the pages asked for;
-   no FILES after an install with network failures or server errors) it crawls again; while the server
-   still has the code the pages run, the missing files join the copy in place
+   no FILES after an install with network failures or server errors: the files that did not answer are
+   MISSING then, and it crawls once one of them does) it crawls again; while the server
+   still has the code the pages run, the missing files that arrived join the copy in place
    and nothing is announced, else it is an update as above. The check
    runs inside the start's waitUntil (the browser keeps the worker for it), so
    a newer worker cannot activate before it ends: it ends as soon as one is
@@ -101,7 +106,7 @@
    service worker. Cache names are '<namespace>:<base>:<version>' (shell, the version
    carries a hash of the precache-relevant config) and '<namespace>:<base>:pages';
    an update whose code files did not all arrive is not installed (installCopy(): the worker in charge keeps
-   its complete copy); on activation only this installation's own older caches are deleted — every
+   its complete copy; not counted: pictures, and files the old copy lacks as well, inTheWay()); on activation only this installation's own older caches are deleted — every
    cache of this naming scheme for this folder, whatever its namespace (one folder
    holds one installation; a changed namespace leaves no orphans). Other desktops
    or apps on the same origin keep theirs. Caches of a service worker the site used
@@ -124,7 +129,7 @@
 'use strict';
 
 /* Keep equal to package.json "version" and VERSION in src/core/env.js (tests/p12-sw.test.mjs checks it) */
-const VERSION = '1.4.1';
+const VERSION = '1.5.0';
 
 /* Defaults for what this worker reads from the config — mirror src/core/config.js DEFAULTS
    (tests/p12-sw.test.mjs checks that they match) */
@@ -165,7 +170,8 @@ const SHELL_ROOT_FILES = ['', 'index.html', 'manifest.webmanifest'];
    Code inside them (SHELL_FILES, site.data, wallpapers, { id, src } modules and apps) stays code. */
 const DATA_DIRS = ['site/data/', 'site/content/'];
 
-const MAX_FILES = 800;            // upper bound for the precache crawl
+const MAX_FILES = 800;            // upper bound for the files a crawl finds by following references (a safety net;
+                                  // the locale files come on top: their list is finite, languages × namespaces)
 const INSTALL_TIMEOUT_MS = 20000; // per file during the install
 const CRAWL_BATCH = 24;           // files a crawl asks for at the same time: that timeout counts from the request on,
                                   // and over HTTP/1.1 (six connections) most of a large level only waits its turn
@@ -770,10 +776,13 @@ async function servesCode(others, outer) {
     compare (the install of a worker that replaces an active one, into the cache that worker's pages read):
     note every copy of code — not data, not a runtime copy — whose bytes the crawl changes; the CHANGED
     marker goes into that cache before the first such copy is replaced.
-    → { files, failed, offline, missing, kept, changed } — offline: how many failed without a final answer (network,
-    timeout, or a transient HTTP status: 5xx, 408, 429; also another page in place of the file, unless the
-    server still has the desktop's code — then it is its page for files it does not have, a final answer like
-    a 404); missing: how many of these are code; kept: the keys of the code files it stored (the list of a complete copy, FILES); changed: the
+    At most MAX_FILES files by reference, then the locale files of every language, whatever their number (a
+    language is never left out without a word); files beyond the limit are left out with a warning — such a
+    copy still counts as complete: the next crawl would end at the same point.
+    → { files, failed, unanswered, settled, kept, changed } — settled: the keys of all that failed; unanswered: the keys of those that failed without a final
+    answer (network, timeout, or a transient HTTP status: 5xx, 408, 429; also another page in place of the file,
+    unless the server still has the desktop's code — then it is its page for files it does not have, a final
+    answer like a 404), for MISSING and inTheWay(); kept: the keys of the code files it stored (the list of a complete copy, FILES); changed: the
     copies compare found changed */
 async function precache(cfg, cacheName, { data = true, signal = null, stop = null, compare = false } = {}) {
 	const cache = await caches.open(cacheName);
@@ -784,12 +793,9 @@ async function precache(cfg, cacheName, { data = true, signal = null, stop = nul
 	const others = [];
 	const kept = [];
 	const changed = [];
-	let offline = 0;
-	let missing = 0;
-	const lost = url => {
-		offline++;
-		if (!isDataUrl(url, cfg)) missing++;
-	};
+	const unanswered = [];
+	const left = new Set();
+	const lost = url => unanswered.push(shellKey(url));
 	const note = compare ? async (key, res) => {
 		if (isDataUrl(key, cfg)) return;
 		const copy = await cache.match(key);
@@ -803,10 +809,12 @@ async function precache(cfg, cacheName, { data = true, signal = null, stop = nul
 		if (stop && stop()) return true;
 		return !!signal && signal.aborted;
 	};
-	const run = async list => {
+	const run = async (list, max) => {
 		let level = list.filter(u => !seen.has(shellKey(u)));
-		while (level.length && seen.size < MAX_FILES) {
-			level = level.slice(0, MAX_FILES - seen.size);
+		while (level.length) {
+			const room = max - seen.size;
+			level.slice(room).forEach(u => left.add(shellKey(u)));
+			level = level.slice(0, room);
 			level.forEach(u => seen.add(shellKey(u)));
 			const results = [];
 			for (let i = 0; i < level.length; i += CRAWL_BATCH) {
@@ -830,13 +838,15 @@ async function precache(cfg, cacheName, { data = true, signal = null, stop = nul
 			level = [...new Set(next)];
 		}
 	};
-	await run(precacheRoots(cfg, { data }));
-	await run(localeUrls(cfg, [...namespaces], [...sources.values()]));
+	await run(precacheRoots(cfg, { data }), MAX_FILES);
+	const locales = localeUrls(cfg, [...namespaces], [...sources.values()]);
+	await run(locales, MAX_FILES + locales.length);
 	/* asked last: a session may have ended, or a maintenance begun, in the middle of the crawl */
 	if (others.length && !(await servesCode(others, signal))) others.forEach(lost);
 	if (ended()) throw supersededError();
 	if (failed.length) console.info(`[sw] ${seen.size - failed.length} files kept offline; not available: ${failed.length}`, failed);
-	return { files: seen.size - failed.length, failed, offline, missing, kept, changed };
+	if (left.size) console.warn(`[sw] the offline copy follows references to at most ${MAX_FILES} files: ${left.size} files are left out (each is kept once a page loads it)`);
+	return { files: seen.size - failed.length, failed, unanswered, settled: failed.map(shellKey), kept, changed };
 }
 
 /* ---------- Request routing ---------- */
@@ -923,6 +933,10 @@ async function store(cacheName, key, res, max) {
 	if (max) await trim(cache, max);
 }
 
+/** The copy of key, or undefined — also when Cache Storage itself fails (a damaged profile, a full or broken
+    disk): then there is no copy, and the network answers as without a worker */
+const copyOf = (cacheName, key) => caches.open(cacheName).then(c => c.match(key)).catch(() => undefined);
+
 /**
  * Network first: the network answer is stored (inside waitUntil) and returned. When the
  * network fails — or is slower than timeoutMs while a copy exists — the copy answers.
@@ -942,7 +956,7 @@ async function networkFirst(event, request, opts) {
 	})();
 	let timer = null;
 	const late = new Promise(resolve => { timer = setTimeout(resolve, timeoutMs, TIMEOUT); });
-	const fromCache = () => caches.open(cacheName).then(c => c.match(key));
+	const fromCache = () => copyOf(cacheName, key);
 	try {
 		const first = await Promise.race([network, late]);
 		if (first !== TIMEOUT) return first;
@@ -981,6 +995,11 @@ const COMPLETE = () => new URL('sw.js?complete', ROOT_URL).href;
    deleted the cache, and the starts since refilled only what the pages asked for: the update check
    crawls again (runCheck). */
 const FILES = () => new URL('sw.js?files', ROOT_URL).href;
+/* In the shell cache, instead of FILES: the files the last crawl got no final answer for (network,
+   5xx, 408, 429), data files among them, as a JSON list — what this copy lacks although the server may have it. An update that does
+   not get them either takes nothing away (inTheWay()); the update check asks for them alone before it
+   crawls again (stillMissing()). In '-next' for the update it brings. */
+const MISSING = () => new URL('sw.js?missing', ROOT_URL).href;
 /* In the shell cache, from install to activate: this worker replaced an active one with the same cache
    name, and its install changed copies of code the open pages run — activation tells them. A marker, not
    a variable, written before the first such copy is replaced: the browser may stop the worker between the
@@ -989,7 +1008,7 @@ const CHANGED = () => new URL('sw.js?changed', ROOT_URL).href;
 /* A marker entry (sw.js itself is never kept, so its URL with a query is no file of the desktop) */
 const isMarker = key => new URL(key).pathname === new URL('sw.js', ROOT_URL).pathname;
 const listOf = keys => new Response(JSON.stringify(keys), { headers: { 'Content-Type': 'application/json' } });
-/** The list of a COMPLETE or FILES marker, or null when there is none or it is not one */
+/** The list of a COMPLETE, FILES or MISSING marker, or null when there is none or it is not one */
 async function readList(res) {
 	if (!res) return null;
 	try {
@@ -998,6 +1017,34 @@ async function readList(res) {
 	} catch {
 		return null;
 	}
+}
+
+/* Pictures and fonts: they show, they run nothing. An old one next to new code, or none, breaks no page */
+const PASSIVE = /\.(?:svg|png|jpe?g|webp|avif|gif|ico|woff2?)$/i;
+
+/** Which of a crawl's unanswered files (data files never count) forbid that its copy replaces these ones (Cache objects)? A new
+    copy must be whole: a file the old ones hold would stay old next to new code, and one only the new version
+    names would be missing from a desktop that worked. Not in the way: a file that did not answer for the old
+    copy either (MISSING) and that it still lacks — nothing gets lost, and a file that fails for good
+    would hold every update back for ever —, and PASSIVE files. */
+async function inTheWay(unanswered, copies, cfg) {
+	const known = new Set();
+	for (const c of copies) for (const key of (await readList(await c.match(MISSING()))) ?? []) known.add(key);
+	const out = [];
+	for (const key of unanswered) {
+		if (PASSIVE.test(key) || isDataUrl(key, cfg)) continue;
+		const held = (await Promise.all(copies.map(c => c.match(key)))).some(Boolean);
+		if (held || !known.has(key)) out.push(key);
+	}
+	return out;
+}
+
+/** Notes in a copy what its crawl brought: FILES when every file got a final answer, else MISSING */
+async function noteCrawl(cache, { kept, unanswered }) {
+	if (unanswered.length) await cache.delete(FILES());
+	else await cache.put(FILES(), listOf(kept));
+	if (unanswered.length) await cache.put(MISSING(), listOf(unanswered));
+	else await cache.delete(MISSING());
 }
 
 const sameBytes = (a, b) => {
@@ -1025,8 +1072,13 @@ async function applyUpdate(names) {
 		const shell = await caches.open(names.shell);
 		const keys = (await next.keys()).filter(k => k.url !== COMPLETE());
 		await Promise.all(keys.map(async k => shell.put(k, await next.match(k))));
+		/* the list of a complete crawl — not when files are still MISSING (that marker came along just now) */
 		const list = await readList(await next.match(COMPLETE()));
-		if (list) await shell.put(FILES(), listOf(list));
+		if (await next.match(MISSING())) await shell.delete(FILES());
+		else {
+			if (list) await shell.put(FILES(), listOf(list));
+			await shell.delete(MISSING());
+		}
 	}
 	await caches.delete(names.next);
 	return complete;
@@ -1158,14 +1210,24 @@ async function differs(shell, next, cfg) {
 }
 
 /** A repair: the files of a crawl the shell cache lacks (or has only as a runtime copy) join it — data
-    files only when missing; its list becomes the shell's FILES */
-async function fillIn(shell, next, kept) {
+    files only when missing; then the crawl is noted as an install's is: FILES, or MISSING for what still does
+    not answer. Nothing is replaced, so a crawl that did not reach every file helps too: each file it brings
+    is the one a page would get from the server anyway. A file that did not answer before and that this crawl
+    never came to (the file that names it failed) stays noted: forgotten, it would hold back every update */
+async function fillIn(shell, next, result) {
 	for (const req of await next.keys()) {
 		if (isMarker(req.url)) continue;
 		const copy = await shell.match(req.url);
 		if (!copy || isRuntimeCopy(copy)) await shell.put(req.url, await next.match(req.url));
 	}
-	await shell.put(FILES(), listOf(kept));
+	const unanswered = [...result.unanswered];
+	if (unanswered.length) {
+		const seen = new Set([...result.kept, ...result.settled]);
+		for (const key of (await readList(await shell.match(MISSING()))) ?? []) {
+			if (!seen.has(key) && !unanswered.includes(key) && !(await shell.match(key))) unanswered.push(key);
+		}
+	}
+	await noteCrawl(shell, { kept: result.kept, unanswered });
 }
 
 /**
@@ -1173,8 +1235,9 @@ async function fillIn(shell, next, kept) {
  * files never count (isDataUrl) and never join '-next'. When
  * anything changed, the browser first looks at sw.js again (recheckWorker), then the whole desktop is
  * fetched again into '-next' (the install's crawl, so new files join), the marker is written last and the
- * pages hear about it. Offline, a timeout or a crawl that could not reach every file: nothing is kept,
- * the next start tries again.
+ * pages hear about it. Offline, a timeout or an update that could not reach every file: nothing is kept,
+ * the next start tries again (it goes on without a file that is not in its way, inTheWay()). A repair
+ * (fillIn()) keeps the files that arrived.
  * Runtime copies (X-Desk-Copy: runtime) are refreshed in place instead and never count as a change.
  * A newer worker (superseded()): the check ends at once — before and after every step, every crawl
  * level, and in the middle of one (its requests are aborted, bodies still arriving too); a '-next' it
@@ -1235,6 +1298,18 @@ async function runCheck(cfg, names, fresh, ctl) {
 		discard(res);
 		return { res, now: null };
 	};
+	/* Files the copy lacks because they did not answer (MISSING): when none of them answers now, a crawl to
+	   repair the copy would end as the last one did — one request each instead of the whole desktop */
+	const stillMissing = async cache => {
+		const list = (await readList(await cache.match(MISSING()))) ?? [];
+		for (let i = 0; i < list.length && !over(); i += CHECK_BATCH) {
+			const answers = await Promise.allSettled(list.slice(i, i + CHECK_BATCH).map(load));
+			/* the file, or a final answer (404, no-store …) — not a server error, not a login page in its place */
+			const answered = ({ res, now }) => !!now || (!transient(res.status) && !keep(res));
+			if (answers.some(a => a.status === 'fulfilled' && answered(a.value))) return false;
+		}
+		return list.length > 0;
+	};
 	if (over()) return false;
 	const shell = await caches.open(names.shell);
 	const prepared = (await caches.has(names.next)) ? await caches.open(names.next) : null;
@@ -1272,8 +1347,10 @@ async function runCheck(cfg, names, fresh, ctl) {
 		if (!before || !sameBytes(now, before)) changed = true;
 	};
 	for (let i = 0; i < keys.length && !changed && !over(); i += CHECK_BATCH) {
-		const results = await Promise.allSettled(keys.slice(i, i + CHECK_BATCH).map(compare));
-		if (results.some(r => r.status === 'rejected')) return false;
+		const batch = keys.slice(i, i + CHECK_BATCH);
+		const results = await Promise.allSettled(batch.map(compare));
+		/* no network — or one picture that never comes (a content filter): its copy stays, the rest goes on */
+		if (results.some((r, n) => r.status === 'rejected' && !PASSIVE.test(batch[n]))) return false;
 	}
 	/* a newer worker appeared meanwhile: no crawl (it would hold that worker; its activation replaces '-next') */
 	if (over()) return false;
@@ -1292,7 +1369,7 @@ async function runCheck(cfg, names, fresh, ctl) {
 	}
 	/* nothing changed: is the copy still complete (FILES)? When not — and no prepared update brings a
 	   complete one — the same crawl repairs it */
-	const repair = !changed && !prepared && (await incomplete(shell));
+	const repair = !changed && !prepared && (await incomplete(shell)) && !(await stillMissing(shell));
 	if ((!changed && !repair) || over()) return false;
 	/* files changed: sw.js too? Then that worker installs now, and the copy is its business */
 	if (changed) await recheckWorker(signal);
@@ -1308,18 +1385,20 @@ async function runCheck(cfg, names, fresh, ctl) {
 		if (signal.aborted) return false;
 		throw err;
 	}
-	/* a crawl with network failures (or a server error, a rate limit), or a newer worker: nothing is kept */
-	if (result.offline || over()) {
-		await caches.delete(names.next);
-		return false;
-	}
 	const next = await caches.open(names.next);
 	/* A repair: when the server still has the code the pages run (no copy differs), the files the copy lost
-	   join it in place — no new version, nothing to tell. Else it is an update after all. */
-	if (!changed && !(await differs(shell, next, cfg))) {
-		await fillIn(shell, next, result.kept);
+	   join it in place — no new version, nothing to tell; the ones that still do not answer stay MISSING, so
+	   they alone are asked for next time. Else it is an update after all. */
+	if (!changed && !(await differs(shell, next, cfg)) && !over()) {
+		await fillIn(shell, next, result);
 		await caches.delete(names.next);
 		console.info(`[sw] the offline copy was incomplete — ${result.kept.length} files kept again`);
+		return false;
+	}
+	/* an update with network failures (or a server error, a rate limit), or a newer worker: nothing is kept.
+	   It goes on without the files that are not in its way (inTheWay()) */
+	if ((await inTheWay(result.unanswered, [shell], cfg)).length || over()) {
+		await caches.delete(names.next);
 		return false;
 	}
 	/* an update after all: no data file in a prepared update (§14) */
@@ -1330,6 +1409,7 @@ async function runCheck(cfg, names, fresh, ctl) {
 		await caches.delete(names.next);
 		return false;
 	}
+	if (result.unanswered.length) await next.put(MISSING(), listOf(result.unanswered));
 	await next.put(COMPLETE(), listOf(result.kept));
 	if (over()) {
 		await caches.delete(names.next);
@@ -1368,7 +1448,7 @@ const CODE_DESTINATIONS = ['script', 'style', 'worker', 'sharedworker', 'json', 
  * destination: of the page's request (a rebuilt Request loses it)
  */
 async function cacheFirst(event, request, key, destination = '') {
-	const copy = await caches.open(NAMES.shell).then(c => c.match(key));
+	const copy = await copyOf(NAMES.shell, key);
 	if (copy) return copy;
 	/* only files the crawl did not store get here: their copy is marked as a runtime copy — except
 	   code (a module the crawl missed; an exact code file such as site.data, a wallpaper or a site icon
@@ -1437,7 +1517,7 @@ async function sweepLegacy() {
     read: when that changes a copy of code, the CHANGED marker (written before that copy is replaced)
     tells activation to announce it.
     An update under another cache name (older: the copies activation would delete) installs only with every
-    code file the server has: when one did not arrive, the install fails, the worker in charge keeps its
+    code file the server has (but for those not in its way, inTheWay()): when one did not arrive, the install fails, the worker in charge keeps its
     complete copy and the browser tries again at its next look at sw.js. Data files do not count, and a first
     installation stays tolerant — any copy is better than none. */
 async function installCopy() {
@@ -1453,10 +1533,10 @@ async function installCopy() {
 		const shell = await caches.open(NAMES.shell);
 		/* the list of a complete crawl only: after a network failure (or a server error, a rate limit) there is
 		   none (an older one goes too) — the first update check then crawls again and fills the copy in */
-		if (result.offline) await shell.delete(FILES());
-		else await shell.put(FILES(), listOf(result.kept));
-		if (older.length && result.missing) {
-			throw new Error(`[sw] ${result.missing} files of the new version did not arrive — the old worker and its copy stay`);
+		await noteCrawl(shell, result);
+		const missing = older.length ? await inTheWay(result.unanswered, await Promise.all(older.map(k => caches.open(k))), CONFIG) : [];
+		if (missing.length) {
+			throw new Error(`[sw] ${missing.length} files of the new version did not arrive — the old worker and its copy stay`);
 		}
 	} catch (err) {
 		if (older.length && mine) await caches.delete(NAMES.shell);
@@ -1541,7 +1621,7 @@ self.addEventListener('fetch', event => {
 				/* From the copy (after moving a prepared update in place); the check uses the preload answer */
 				event.respondWith((async () => {
 					await applyUpdate(NAMES).catch(() => false);
-					const copy = await caches.open(NAMES.shell).then(c => c.match(route.key));
+					const copy = await copyOf(NAMES.shell, route.key);
 					if (!copy) return networkFirst(event, req, { cacheName: NAMES.shell, key: route.key, timeoutMs: CONFIG.timeoutMs, preload });
 					event.waitUntil(scheduleCheck(preload));
 					return copy;
@@ -1557,7 +1637,7 @@ self.addEventListener('fetch', event => {
 				try {
 					return (preload && (await preload.catch(() => null))) || (await fetch(req));
 				} catch (err) {
-					const copy = await caches.open(NAMES.pages).then(c => c.match(route.key));
+					const copy = await copyOf(NAMES.pages, route.key);
 					if (copy) return copy;
 					throw err;
 				}

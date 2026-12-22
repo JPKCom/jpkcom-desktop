@@ -50,7 +50,8 @@ src/apps/<id>/     Apps (editor notes todo calc terminal media fortune; Helfer s
 src/css/         layers.css tokens.css base.css components.css
 src/icons/       tabler.js (GENERIERT, committed), custom.js (jpk, wc-*, tile-*, Logo)
 tools/           serve, build-icons, build-preload, i18n-check, validate-manifest, seal-vault, build-pwa-icons, browser-check
-tests/           node --test, ein File pro Paket (p01–p12) + Core-Tests
+tests/           node --test, ein File pro Paket (p01–p12) + Core-Tests; browser/ = Szenarien, die die CI im
+                 Headless-Browser fährt (mit --base /desktop/)
 docs/            ARCHITECTURE.md (Vertrag), packages/p01–p12, deploy.md, server/* (Apache, nginx, Caddy,
                  Ferron 2/3, static-web-server)
 ```
@@ -121,7 +122,9 @@ node tools/validate-manifest.mjs   # site/apps.js gegen site/config.js (= npm ru
 ```
 
 CI (`.github/workflows/ci.yml`) führt genau diese fünf nach `npm ci --ignore-scripts` und
-`npm audit signatures` auf Node 24 aus.
+`npm audit signatures` auf Node 24 (älteste zugesagte Version) und Node 26 aus. Lokal läuft oft nur eine davon:
+vor einem Push auf `main` auch die andere prüfen. Ein zweiter CI-Job startet den Desktop im Headless-Browser
+mit den Szenarien aus `tests/browser/`.
 
 **Browser-Check** (headless Chromium, Produktions-Header, scheitert an Console-/Page-Errors,
 CSP-Verletzungen, fehlgeschlagenen Requests) — **immer serialisiert über `flock`**, nie mehrere parallel
@@ -134,8 +137,9 @@ flock /tmp/jpkcom-desktop-browser.lock node tools/browser-check.mjs --scenario <
 
 Szenario: `export default async ({ page, desk, log, assert }) => { … }`, `desk(fn, …args)` führt
 `fn(window.JPKDesk, …args)` im Browser aus; absichtliche Fehler mit `export const expect = { http, console }`.
-Alle Optionen im Kopf von `tools/browser-check.mjs`. Szenarien, Screenshots und Test-Configs gehören
-**nicht** in den Projektbaum (vor dem Abschluss `git status` prüfen).
+Alle Optionen im Kopf von `tools/browser-check.mjs`. Eigene Szenarien, Screenshots und Test-Configs gehören
+**nicht** in den Projektbaum (vor dem Abschluss `git status` prüfen); Ausnahme: dauerhafte CI-Szenarien in
+`tests/browser/`.
 
 ## Arbeitsweise
 

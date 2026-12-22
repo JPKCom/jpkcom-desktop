@@ -12,7 +12,8 @@
 
    url is the window's same-origin location (wm.locationOf), state what its
    kind serializes (wm.serialize — the Reader's history and scroll position,
-   an app's view). Transient apps (dropped files: blob URLs) are never stored.
+   an app's view). Transient apps (dropped files: blob URLs) and private ones (an unlocked
+   vault's) are never stored.
 
    On 'desk:ready' the stored windows open again bottom-up, synchronously
    inside the listener (docs/ARCHITECTURE.md §3), so deep links open on top.
@@ -40,6 +41,9 @@ export const MAX_STATE = 32 * 1024;
 const MAX_COORD = 1e5;
 
 const num = v => typeof v === 'number' && Number.isFinite(v);
+
+/* Dropped files (blob URLs) cannot come back; a private app leaves no trace on this device */
+const storable = app => !app.transient && !app.private;
 
 /** The topmost n entries of a bottom → top list; n = 0 → none (pure) */
 export const topmost = (list, n) => (n > 0 ? list.slice(-n) : []);
@@ -96,7 +100,7 @@ export function readSession(raw, { max = 20, minSize = [280, 180], lookup, accep
 		} catch {
 			app = null;
 		}
-		if (!app || app.kind === 'launcher' || app.kind === 'link' || app.transient) continue;
+		if (!app || app.kind === 'launcher' || app.kind === 'link' || !storable(app)) continue;
 		seen.add(id);
 		const r = w.rect;
 		const rect = V.isObj(r) && ['x', 'y', 'w', 'h'].every(k => num(r[k]) && Math.abs(r[k]) <= MAX_COORD)
@@ -172,12 +176,11 @@ export function initSession() {
 	function save() {
 		clearTimeout(saveTimer);
 		if (!started || restoring || !keeping()) return false;
-		/* Dropped files (blob URLs) cannot come back */
-		const list = topmost(wm.stack().filter(w => !w.app.transient), maxWindows);
+		const list = topmost(wm.stack().filter(w => storable(w.app)), maxWindows);
 		const active = wm.active();
 		return store.setJson(SESSION_KEY, {
 			v: 1,
-			active: active && !active.app.transient ? active.app.id : null,
+			active: active && storable(active.app) ? active.app.id : null,
 			wins: list.map(w => entryOf(w, wm.locationOf(w), wm.serialize(w)))
 		});
 	}

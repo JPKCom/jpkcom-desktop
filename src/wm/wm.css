@@ -151,12 +151,17 @@
 	/* ---------- Window controls ---------- */
 
 	.win-controls {
+		/* How much a button lacks to 24px (WCAG 2.5.8): the reacting areas (.wc::after) fill it up */
+		--wc-lack: calc(max(24px, var(--wc-box-w)) - var(--wc-box-w));
 		position: relative;
-		z-index: 1;
+
+		/* Above the resize handles, which are wide under a finger and reach over the buttons */
+		z-index: 3;
 		display: flex;
 	}
 
 	.wc {
+		position: relative;
 		display: grid;
 		place-items: center;
 		width: var(--wc-box-w);
@@ -186,6 +191,31 @@
 			height: var(--wc-glyph-size);
 			color: var(--wc-glyph);
 			opacity: 0;
+		}
+
+		/* The area that reacts, at least 24px each way without moving a dot: the middle button's
+		   reaches over both neighbours by half of what it lacks, theirs make up for it outwards */
+		&::after {
+			content: "";
+			position: absolute;
+			inset-block: calc((var(--wc-box-h) - max(24px, var(--wc-box-h))) / 2);
+			inset-inline: 0;
+		}
+
+		&.wc-close::after {
+			inset-inline-start: calc(var(--wc-lack) * -1.5);
+		}
+
+		&.wc-min {
+			z-index: 1;
+
+			&::after {
+				inset-inline: calc(var(--wc-lack) / -2);
+			}
+		}
+
+		&.wc-max::after {
+			inset-inline-end: calc(var(--wc-lack) * -1.5);
 		}
 
 		.is-active &.wc-close::before,
@@ -225,10 +255,22 @@
 			flex-direction: row-reverse;
 			margin-inline-start: 6px;
 		}
+
+		.wc.wc-close::after {
+			inset-inline: 0 calc(var(--wc-lack) * -1.5);
+		}
+
+		.wc.wc-max::after {
+			inset-inline: calc(var(--wc-lack) * -1.5) 0;
+		}
 	}
 
 	/* Plain glyph buttons instead of coloured dots */
 	:root[data-wc-style="minimal"] {
+
+		.win-controls {
+			--wc-lack: 0px;
+		}
 
 		.wc {
 			width: 28px;
