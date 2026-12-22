@@ -85,6 +85,8 @@ export default {
 	/* Shut down */
 	powerOff: 'The desktop is switched off',
 	powerOn: 'Switch on',
+	powerStill: 'This page is still open',
+	powerBack: 'Back to the desktop',
 
 	/* Keyboard shortcuts (help) */
 	scSearch: 'Search',

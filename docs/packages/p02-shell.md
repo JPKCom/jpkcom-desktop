@@ -284,8 +284,12 @@ shell: `files-over` (files are dragged over the page: iframes let the pointer th
   (`initPower()`). When a window makes the browser ask before the page goes (`beforeunload`: the editor,
   while text is stored nowhere) and the user stays, the screen, the guard and `inert` go again about a
   second after the answer and `isOff()` is false (`leave()`) — also from the off screen's power button.
-  A page in a web window that asks by itself is not noticed here: after "stay" the dark screen remains, the page
-  behind it keeps its text.
+  A page in a web window that asks by itself is not noticed here, and a slow server looks the same: a page that is
+  still there about four seconds after it was told to go (the time the question is open does not count) gets the
+  button "Back to the desktop" on the dark screen (`.power-back`; it has the focus, the rest of the page is
+  `inert`). It brings the desktop back with the text in the web window and returns the focus to the window. A load
+  that is still under way is called off (`window.stop()`), but not when the browser gave it up itself, as it does
+  after "stay" (`navigateerror` of the Navigation API, where there is one): an upload in the window goes on.
   Restart and shut down save the session first. The brand menu's "Restart …" and "Shut down …" ask
   first with a sheet (`dialog.confirm`, Cancel / Restart or Shut down; new — the original acted at
   once although the labels end in an ellipsis); `power.restart()` / `power.shutdown()` themselves act

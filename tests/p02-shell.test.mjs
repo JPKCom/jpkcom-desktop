@@ -13,7 +13,8 @@ import { shortCode, nextLang, switchLabel, items as languageItems } from '../src
 import { filterApps, launcherEntries } from '../src/shell/launcher.js';
 import { reach } from '../src/shell/title-fit.js';
 import { group, windowItems } from '../src/shell/context-menu.js';
-import { shutdown, isOff } from '../src/shell/power.js';
+import { initPower, shutdown, restart, isOff } from '../src/shell/power.js';
+import { onPage, ownQuestion, foreignQuestion } from './power-page.mjs';
 import { labelLang } from '../src/shell/menus.js';
 import { canPopOut, kindDef, acceptUrl as wmAcceptUrl } from '../src/wm/wm.js';
 import { player } from '../src/apps/media/player.js';
@@ -620,39 +621,13 @@ test('shortcuts: a modal dialog pauses them — page-wide all but the search fro
 
 test('power: off means silent within reach; a frame of another origin stays in the page, and so does its text', t => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
-	/* The few parts of a page that the off screen touches */
-	const node = (tag = 'div') => Object.assign(new EventTarget(), {
-		tagName: tag.toUpperCase(), style: { setProperty() {} }, dataset: {}, classList: { add() {}, remove() {} },
-		setAttribute() {}, removeAttribute() {}, append() {}, focus() {}, remove() {}
-	});
 	const media = () => ({ paused: false, pause() { this.paused = true; } });
-	const page = (sounds, frames) => ({ querySelectorAll: sel => (sel === 'iframe' ? frames : sounds) });
 	const gone = [];
 	const near = media();
 	const inFrame = media();
+	const inner = { querySelectorAll: sel => (sel === 'iframe' ? [] : [inFrame]) };
 	const foreign = { contentDocument: null, remove: () => gone.push('remove'), replaceWith: () => gone.push('replaceWith') };
-	let button;
-	const win = new EventTarget();
-	const stand = {
-		HTMLElement: class {}, MutationObserver: class { observe() {} disconnect() {} },
-		requestAnimationFrame: () => 0,
-		addEventListener: win.addEventListener.bind(win), removeEventListener: win.removeEventListener.bind(win),
-		/* The page inside asks, the user stays */
-		location: { reload: () => win.dispatchEvent(Object.assign(new Event('beforeunload', { cancelable: true }), { returnValue: 'x' })) },
-		document: {
-			...page([near], [{ contentDocument: page([inFrame], []) }, foreign]),
-			body: { children: [], append() {}, prepend() {} }, documentElement: node(), querySelector: () => null, createComment: node,
-			createElement: tag => {
-				const el = node(tag);
-				if (tag === 'button') button = el;
-				return el;
-			},
-			createElementNS: (ns, tag) => node(tag)
-		}
-	};
-	const saved = Object.keys(stand).map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
-	for (const [k, value] of Object.entries(stand)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
-	try {
+	onPage({ reload: ownQuestion, media: [near], frames: [{ contentDocument: inner }, foreign] }, ({ buttons, click }) => {
 		shutdown();
 		assert.equal(isOff(), true);
 		assert.deepEqual([near.paused, inFrame.paused], [true, true]);
@@ -660,16 +635,114 @@ test('power: off means silent within reach; a frame of another origin stays in t
 		t.mock.timers.tick(900);
 		assert.equal(near.paused, true, 'started while the screen went dark');
 		assert.deepEqual(gone, [], 'the frame out of reach is left alone');
-		button.dispatchEvent(new Event('click'));
+		click(buttons[0]);
 		t.mock.timers.tick(0);
 		t.mock.timers.tick(1000);
 		assert.equal(isOff(), false, 'the desktop is back');
+		/* Two timers, one started by the other */
+		t.mock.timers.tick(60000);
+		t.mock.timers.tick(60000);
+		assert.equal(buttons.length, 1, 'by itself: no button for the way back');
 		assert.deepEqual(gone, []);
-	} finally {
-		for (const [k, d] of saved) {
-			if (d) Object.defineProperty(globalThis, k, d);
-			else delete globalThis[k];
-		}
+	});
+});
+
+test('power: the page is still there some seconds after a restart — a button leads back to the desktop', t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	onPage({ reload: foreignQuestion }, ({ buttons, calls, click }) => {
+		restart();
+		t.mock.timers.tick(500);
+		t.mock.timers.tick(3000);
+		assert.equal(buttons.length, 0, 'a page that goes within a moment never shows it');
+		t.mock.timers.tick(1000);
+		assert.equal(buttons.length, 1);
+		assert.equal(isOff(), true, 'the user decides: the server may just be slow');
+		click(buttons[0]);
+		assert.equal(isOff(), false);
+		assert.equal(calls.stop, 1, 'a reload that is still under way is called off');
+	});
+});
+
+test('power: switched off, the button for the way back comes once, however often "Switch on" is pressed', t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	onPage({ reload: foreignQuestion }, ({ buttons, click }) => {
+		shutdown();
+		t.mock.timers.tick(900);
+		const [on] = buttons;
+		click(on);
+		t.mock.timers.tick(2000);
+		click(on);
+		t.mock.timers.tick(2500);
+		assert.equal(buttons.length, 1, 'counted from the last press');
+		t.mock.timers.tick(500);
+		t.mock.timers.tick(1000);
+		assert.equal(buttons.length, 2);
+		click(on);
+		t.mock.timers.tick(3000);
+		t.mock.timers.tick(1000);
+		assert.deepEqual(buttons.map(b => b.gone), [false, true, false], 'the new one takes the place of the old one');
+		click(buttons[2]);
+		assert.equal(isOff(), false);
+	});
+});
+
+test('power: "Stay" called the load off — the button leaves running requests alone', t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const navigation = new EventTarget();
+	const reload = win => {
+		navigation.dispatchEvent(new Event('navigate'));
+		foreignQuestion(win);
+		navigation.dispatchEvent(new Event('navigateerror'));
+	};
+	onPage({ reload, navigation }, ({ buttons, calls, click }) => {
+		initPower();
+		restart();
+		for (const ms of [500, 3000, 1000]) t.mock.timers.tick(ms);
+		click(buttons[0]);
+		assert.equal(isOff(), false);
+		assert.equal(calls.stop, 0, 'an upload of the page in the window goes on');
+	});
+});
+
+test('power: a second load takes the place of the first — the error of the first says nothing about it', t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const navigation = new EventTarget();
+	let loads = 0;
+	const reload = win => {
+		if (loads++) navigation.dispatchEvent(new Event('navigateerror'));
+		navigation.dispatchEvent(new Event('navigate'));
+		foreignQuestion(win);
+	};
+	onPage({ reload, navigation }, ({ buttons, calls, click }) => {
+		initPower();
+		shutdown();
+		t.mock.timers.tick(900);
+		click(buttons[0]);
+		click(buttons[0]);
+		for (const ms of [3000, 1000]) t.mock.timers.tick(ms);
+		click(buttons[1]);
+		assert.equal(calls.stop, 1, 'the slow load is called off');
+	});
+});
+
+test('power: the way back returns the focus, and the screen of a restart is a named dialog meanwhile', t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const got = [];
+	const frame = { isConnected: true, focus: () => got.push('frame') };
+	for (const start of [restart, shutdown]) {
+		onPage({ reload: foreignQuestion, activeElement: frame }, ({ buttons, screens, click }) => {
+			got.length = 0;
+			start();
+			t.mock.timers.tick(900);
+			if (start === shutdown) click(buttons[0]);
+			for (const ms of [3000, 1000]) t.mock.timers.tick(ms);
+			const { attrs } = screens[0];
+			assert.deepEqual([attrs.role, attrs['aria-modal'], attrs['aria-hidden']], ['dialog', 'true', undefined], start.name);
+			assert.ok(attrs['aria-label'], start.name);
+			assert.deepEqual(got, [], start.name);
+			click(buttons.at(-1));
+			assert.deepEqual(got, ['frame'], start.name);
+		});
 	}
 });
 

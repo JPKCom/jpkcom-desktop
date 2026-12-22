@@ -10,6 +10,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The versi
 
 ## [Unreleased]
 
+## [1.5.1] — 2026-12-22
+
+A way back when a page in a web window keeps the desktop from restarting.
+
+### Upgrade notes
+
+- Upload `sw.js`, `locales/` and `src/` together (`docs/deploy.md` §14). There is nothing to change in `site/`.
+- Languages of your own: two new texts in `shell.js`, `powerStill` and `powerBack` (`npm run i18n:check` names them).
+
+### Fixed
+
+- Restart, switching on again after a shut down, or a shut down that leads to `power.shutdownUrl`, while a page
+  in a web window asks whether to leave: after "Stay" the screen stayed dark with no way back. A page that is
+  still there after about four seconds now shows the button "Back to the desktop". The text in the web window is
+  kept, and the focus returns to the window.
+
 ## [1.5.0] — 2026-12-22
 
 Windows can be moved and resized without dragging, music and videos stop when the desktop shuts down, a
@@ -786,7 +802,8 @@ Initial open-source release under the MIT License.
   builder and check, i18n check, site manifest validator, vault sealing tool, PWA icon renderer,
   headless browser check, and a `node --test` suite for the pure parts of every package.
 
-[Unreleased]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/JPKCom/jpkcom-desktop/compare/v1.3.0...v1.4.0

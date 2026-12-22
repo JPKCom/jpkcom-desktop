@@ -192,12 +192,20 @@ function windowsToKeep(plan) {
 }
 
 /* The page stores its (now closed) windows once more when it goes: these listeners come after the
-   session's own and have the last word. Not when the desktop stayed after all (isOff() is false then) */
+   session's own and have the last word. Not when the desktop stayed after all (isOff() is false then);
+   the first window opened after that ends it: the session holds the user's new windows from there on */
 function keepWindows(session) {
 	if (!session) return;
 	const write = () => { if (Desk.power?.isOff?.() !== false) store.setJson('session', session); };
+	const hidden = () => { if (document.hidden) write(); };
 	addEventListener('pagehide', write);
-	document.addEventListener('visibilitychange', () => { if (document.hidden) write(); });
+	document.addEventListener('visibilitychange', hidden);
+	const off = Desk.on('window:open', () => {
+		if (Desk.power?.isOff?.() !== false) return;
+		off();
+		removeEventListener('pagehide', write);
+		document.removeEventListener('visibilitychange', hidden);
+	});
 }
 
 /* Open apps write what they still hold first (closing flushes), then the keys go,

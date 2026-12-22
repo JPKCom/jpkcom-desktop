@@ -330,7 +330,7 @@ the terminal's `man` prints, data files under `site/content/`): `manuals/writing
 - `site/data/fortunes/{en,de}.json`: 44 original sayings each (desktop tips, keyboard shortcuts, web
   development, accessibility, a few light jokes), signature JPKCom, some with "Learn more" links into the
   docs or the contrast demo.
-- `site/data/feed.{en,de}.json`: JSON Feed 1.1 — the project changelog ("JPKCom Desktop 1.5.0 released",
+- `site/data/feed.{en,de}.json`: JSON Feed 1.1 — the project changelog ("JPKCom Desktop 1.5.1 released",
   "JPKCom Desktop 1.4.1 released",
   "JPKCom Desktop 1.4.0 released",
   "JPKCom Desktop 1.3.0 released", "JPKCom Desktop 1.2.0 released", "JPKCom Desktop 1.1.0 released",

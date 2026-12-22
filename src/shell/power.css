@@ -1,7 +1,8 @@
 /* JPKCom Desktop — boot screen, restart and shut-down screens — © Jean Pierre Kolb — MIT License
 
    Markup: div.boot[data-island=dark] > svg.boot-glyph + .boot-bar > .boot-fill + p.boot-credit
-           (.is-hidden: fading out; .power-off: switched off, with p.power-text and button.power-on)
+           (.is-hidden: fading out; .power-off: switched off, with p.power-text and button.power-on;
+           button.power-back: the page is still there, back to the desktop)
    Dark by design in both themes (--boot-bg, --boot-fg), above everything. */
 
 @layer shell {
@@ -64,6 +65,17 @@
 		}
 	}
 
+	/* Very low (a phone on its side, a high zoom): the buttons go before the glyph */
+	@media (max-height: 300px) {
+		.boot.power-off {
+			gap: 12px;
+
+			.boot-glyph {
+				display: none;
+			}
+		}
+	}
+
 	.power-text {
 		margin: 0;
 		color: rgb(var(--ink) / 0.6);
@@ -71,6 +83,7 @@
 	}
 
 	.power-on {
+		flex: none;
 		display: grid;
 		place-items: center;
 		width: 56px;
@@ -80,6 +93,27 @@
 		box-shadow: var(--shadow-power-on);
 		color: var(--boot-fg);
 		font-size: 26px;
+		cursor: pointer;
+
+		&:hover {
+			background: rgb(var(--ink) / 0.18);
+		}
+
+		&:focus-visible {
+			outline: 2px solid var(--focus);
+			outline-offset: 3px;
+		}
+	}
+
+	.power-back {
+		flex: none;
+		min-height: 44px;
+		padding: 8px 22px;
+		border-radius: var(--radius-pill);
+		background: rgb(var(--ink) / 0.1);
+		box-shadow: var(--shadow-power-on);
+		color: var(--boot-fg);
+		font-size: 14px;
 		cursor: pointer;
 
 		&:hover {

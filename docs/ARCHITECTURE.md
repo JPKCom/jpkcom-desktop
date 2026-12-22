@@ -775,7 +775,7 @@ Loader behaviour:
 `import Desk from 'src/core/api.js'` (frozen) — also `window.JPKDesk`.
 
 ```ts
-Desk.version: string                          // '1.5.0'
+Desk.version: string                          // '1.5.1'
 Desk.project: { name, author, url, repo, license }
 Desk.config                                   // deep-frozen effective config
 
@@ -2011,7 +2011,7 @@ logo, mark or icon.
 | `npm test` | `node --test "tests/*.test.mjs"` (Node ≥ 24, `engines`): i18n (chain, plurals, placeholders, number grouping, keys, L, detection, formatters), store (prefix, failure modes, validators), registry + router (overrides, kind check, tab fallback, acceptPath (sub-folder install, start pages outside the root, absolute scopes, reserved folders, case variants, dot/encoded segments)), config merge/validation, module loader (hooks, withdrawal after a failed setup), dom guards, version sync (package.json = `VERSION`), token sync, the source hygiene test (`tests/hygiene.test.mjs`: no bidirectional-control or zero-width characters in `src/`, `locales/`, `tests/`, `site/`, `tools/`, `index.html`, `sw.js` — write them as `\u` escapes), and one test file per package (`tests/p<NN>-*.test.mjs`: pure functions, the service worker in `node:vm`, the server snippets against §5) |
 
 `tests/browser/*.mjs` are scenarios for `tools/browser-check.mjs`, not part of `npm test`: `smoke.mjs` opens
-and closes every app (not links, and not pages or web apps whose address lies outside the installation folder). CI runs each of them at desktop size and `smoke.mjs` at phone size too.
+and closes every app (not links, and not pages or web apps whose address lies outside the installation folder), `power.mjs` checks the way back after "Stay". CI runs each of them at desktop size and `smoke.mjs` at phone size too.
 
 Tests import the pure factories (`createI18n`, `createStore`, `createRegistry`, `createRouter`,
 `buildConfig`, `orderByRequires`); every core module is importable in Node (browser access guarded).

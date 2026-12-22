@@ -26,9 +26,9 @@
    A window whose text is stored nowhere makes the browser ask before the page
    goes ('beforeunload'). When the user stays, the desktop comes back as it was
    (leave()): the text has to be within reach. A page inside a web window asks
-   on its own, unseen from here: after "Stay" the off screen remains — on a
-   restart or with a shutdownUrl the dark screen, without a button — and so
-   does the page with its text.
+   on its own, unseen from here: a page that is still there about four seconds
+   after it was told to go gets the button "Back to the desktop" on the dark
+   screen (offerBack()), and the page in the window keeps its text.
 
    Back after a shutdownUrl can bring this page back from the back/forward
    cache exactly as it was left: dark, without a power button, the key guard
@@ -81,18 +81,57 @@ function resume() {
 /* How long the page gets to go after the browser's question was answered with "Leave" */
 const LEAVE_MS = 1000;
 
-/* Leaves the page by go(). When a 'beforeunload' listener makes the browser ask first (this one is
-   the last and sees it) and the page is still there afterwards, stay() brings the desktop back.
-   "Stay" has no event: timers rest while the question is open, so the second one starts after it */
-function leave(go, stay) {
+/* A page that is still there this long (plus LEAVE_MS) after it was told to go offers the way back */
+const STILL_MS = 3000;
+
+let waiting = 0;
+let backBtn = null;
+
+/* The browser gave the last load up ("Stay" does that): there is nothing left to stop. Known only
+   where the Navigation API is (initPower()) */
+let calledOff = false;
+
+/* Leaves the page by go(); stay() takes the dark screen el away again. Two ways lead back:
+   - A 'beforeunload' listener of this page makes the browser ask first (this one is the last and sees
+     it) and the page is still there afterwards: the desktop comes back by itself.
+   - A page in a web window asks: nothing here learns of it, and a slow server looks the same. So the
+     screen offers a button, and the user decides.
+   "Stay" has no event. Timers rest while the question is open, so the second one of each pair starts
+   after it: a page that does go is gone before */
+function leave(el, go, stay) {
+	const back = () => {
+		clearTimeout(waiting);
+		resume();
+		stay();
+	};
 	addEventListener('beforeunload', e => {
 		if (!e.defaultPrevented && !e.returnValue) return;
-		setTimeout(() => setTimeout(() => {
-			resume();
-			stay();
-		}, LEAVE_MS));
+		setTimeout(() => setTimeout(back, LEAVE_MS), 0);
 	}, { once: true });
+	clearTimeout(waiting);
+	waiting = setTimeout(() => {
+		waiting = setTimeout(() => offerBack(el, back), LEAVE_MS);
+	}, STILL_MS);
 	go();
+}
+
+/* The button that leads back to the desktop, once per screen */
+function offerBack(el, back) {
+	/* The off screen is a dialog already, the screen of a restart becomes one now */
+	const free = el.hasAttribute('aria-modal') ? null : dialog(el, t('shell.powerStill'));
+	backBtn?.remove();
+	backBtn = h('button', {
+		type: 'button', class: 'power-back', text: t('shell.powerBack'),
+		onclick: () => {
+			/* A load that is still under way would take the page away later. Without one, stop() would
+			   only cut off what the pages in the windows send or load */
+			if (!calledOff) stop();
+			free?.();
+			back();
+		}
+	});
+	el.append(backBtn);
+	backBtn.focus({ preventScroll: true });
 }
 
 /** Is the desktop going down (restart, shut down) or switched off? */
@@ -155,7 +194,7 @@ export function restart() {
 	} catch { /* nothing to save */ }
 	const { el } = screen({ bar: false });
 	fadeIn(el);
-	later(() => leave(() => location.reload(), () => el.remove()), 500);
+	later(() => leave(el, () => location.reload(), () => el.remove()), 500);
 }
 
 function shutdownTarget() {
@@ -191,21 +230,32 @@ function isolate(el) {
 	};
 }
 
-/* The desktop is off: a dark screen with a power button; the rest of the page is inert */
-function offScreen(el) {
-	const back = isolate(el);
-	/* Again: something may have started while the screen went dark */
-	hush();
-	el.classList.add('power-off');
+/* Makes a dark screen the one thing on the page that can be used. Returns the way back, which
+   also puts the focus where it was */
+function dialog(el, label) {
+	const last = document.activeElement;
 	el.removeAttribute('aria-hidden');
 	el.setAttribute('role', 'dialog');
 	el.setAttribute('aria-modal', 'true');
-	el.setAttribute('aria-label', t('shell.powerOff'));
+	el.setAttribute('aria-label', label);
+	const free = isolate(el);
+	return () => {
+		free();
+		if (last?.isConnected && last !== document.body) last.focus({ preventScroll: true });
+	};
+}
+
+/* The desktop is off: a dark screen with a power button; the rest of the page is inert */
+function offScreen(el) {
+	const back = dialog(el, t('shell.powerOff'));
+	/* Again: something may have started while the screen went dark */
+	hush();
+	el.classList.add('power-off');
 	const btn = h('button', {
 		type: 'button', class: 'power-on', 'aria-label': t('shell.powerOn'), title: t('shell.powerOn'),
 		onclick: () => {
 			store.sremove(BOOTED);
-			leave(() => location.reload(), () => {
+			leave(el, () => location.reload(), () => {
 				back();
 				el.remove();
 			});
@@ -226,12 +276,15 @@ export function shutdown() {
 	fadeIn(el);
 	const target = shutdownTarget();
 	later(() => {
-		if (target) leave(() => { location.href = target; }, () => el.remove());
+		if (target) leave(el, () => { location.href = target; }, () => el.remove());
 		else offScreen(el);
 	}, 900);
 }
 
 export function initPower() {
+	/* A load that takes the place of another one: the error of the old one comes before its own 'navigate' */
+	globalThis.navigation?.addEventListener('navigate', () => { calledOff = false; });
+	globalThis.navigation?.addEventListener('navigateerror', () => { calledOff = true; });
 	addEventListener('pageshow', e => {
 		if (e.persisted && off) {
 			store.sremove(BOOTED);
