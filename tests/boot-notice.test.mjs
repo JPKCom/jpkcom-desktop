@@ -45,7 +45,9 @@ function page({ config, languages = ['en-GB'], search = '', stored = {}, main = 
 		navigator: { languages }, location: { search, reload: () => state.reloads++ },
 		localStorage: { getItem: k => stored[k] ?? null }, sessionStorage: { getItem: () => null },
 		matchMedia: () => ({ matches: false }),
-		addEventListener: win.addEventListener.bind(win), removeEventListener: win.removeEventListener.bind(win),
+		addEventListener: win.addEventListener.bind(win),
+		/* Node.js 24 reads only the object form of the option here; browsers take the boolean as well */
+		removeEventListener: (type, fn, capture) => win.removeEventListener(type, fn, { capture: capture === true }),
 		importModule: async src => {
 			state.imported.push(src);
 			if (main) throw main;
